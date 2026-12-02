@@ -13,6 +13,9 @@ Uso (desde la carpeta backend/):
 
     # 3. Opcional — crear índice vectorial HNSW sobre halfvec(3072) (necesario para Fase 3):
     ..\venv\Scripts\python.exe -m scripts.setup_pg_indices --crear-hnsw
+
+    # 4. Alternativa liviana — crear índice vectorial IVFFlat:
+    ..\venv\Scripts\python.exe -m scripts.setup_pg_indices --crear-ivfflat
 """
 
 import argparse
@@ -29,6 +32,11 @@ def main():
         "--crear-hnsw",
         action="store_true",
         help="Crea también el índice HNSW (halfvec 3072) en referencia_mcr (tarda ~1-3 min y usa ~1.5 GB RAM).",
+    )
+    parser.add_argument(
+        "--crear-ivfflat",
+        action="store_true",
+        help="Crea el índice IVFFlat (halfvec 3072) en referencia_mcr, con menor consumo de memoria.",
     )
     args = parser.parse_args()
 
@@ -88,7 +96,14 @@ def main():
             ALTER TABLE referencia_mcr
             ADD COLUMN IF NOT EXISTS num_relaciones INTEGER DEFAULT 0;
         """))
-        
+        conn.execute(text("""
+            ALTER TABLE unidad_conocimiento_explicito
+            ADD COLUMN IF NOT EXISTS tiempo_auto_seg DOUBLE PRECISION;
+        """))
+        conn.execute(text("""
+            ALTER TABLE auditoria_validacion
+            ADD COLUMN IF NOT EXISTS tiempo_curaduria_seg DOUBLE PRECISION;
+        """))
 
         # 3. Índices operacionales ligeros (idempotentes)
         indices = [
@@ -135,20 +150,53 @@ def main():
         """))
 
     # 5. Índice vectorial HNSW opcional (en transacción aparte por consumo de memoria)
-    if args.crear_hnsw:
-        t0 = time.time()
-        print("\n Creando índice vectorial HNSW sobre referencia_mcr (halfvec 3072)...")
-        print(" (Esto puede tomar 1-3 minutos dependiendo del servidor)")
-        with engine.begin() as conn:
-            conn.execute(text("""
-                CREATE INDEX IF NOT EXISTS ix_referencia_mcr_vec_hnsw
-                ON referencia_mcr
-                USING hnsw ((vector::halfvec(3072)) halfvec_cosine_ops)
-                WHERE vector IS NOT NULL;
-            """))
-        print(f" ✅ Índice HNSW listo en {time.time() - t0:.1f}s")
+    if args.crear_hnsw or args.crear_ivfflat:
+        import os
+        import psycopg2
+        from app.core.database import DATABASE_URL
 
-    print("\n ✅ Sincronización de base de datos completada.")
+        t0 = time.time()
+        modo = "ivfflat" if args.crear_ivfflat else "hnsw"
+        print(f"\n Creando índice vectorial {modo.upper()} sobre referencia_mcr (halfvec 3072)...")
+
+        # Conexión directa con keepalives para evitar que el proxy de Railway corte el SSL
+        raw_conn = psycopg2.connect(
+            DATABASE_URL,
+            keepalives=1,
+            keepalives_idle=30,
+            keepalives_interval=10,
+            keepalives_count=5,
+        )
+        raw_conn.autocommit = True
+        try:
+            with raw_conn.cursor() as cur:
+                cur.execute("SET max_parallel_maintenance_workers = 0;")
+                cur.execute("SET maintenance_work_mem = '256MB';")
+                cur.execute("DROP INDEX IF EXISTS ix_referencia_mcr_vec_hnsw;")
+                cur.execute("DROP INDEX IF EXISTS ix_referencia_mcr_vec_ivfflat;")
+
+                if args.crear_ivfflat:
+                    # Muy rápido (~20-30s) y liviano en RAM para Railway Hobby
+                    cur.execute("""
+                        CREATE INDEX ix_referencia_mcr_vec_ivfflat
+                        ON referencia_mcr
+                        USING ivfflat ((vector::halfvec(3072)) halfvec_cosine_ops)
+                        WITH (lists = 350)
+                        WHERE vector IS NOT NULL;
+                    """)
+                else:
+                    # HNSW compacto para menor huella de memoria
+                    cur.execute("""
+                        CREATE INDEX ix_referencia_mcr_vec_hnsw
+                        ON referencia_mcr
+                        USING hnsw ((vector::halfvec(3072)) halfvec_cosine_ops)
+                        WITH (m = 12, ef_construction = 48)
+                        WHERE vector IS NOT NULL;
+                    """)
+        finally:
+            raw_conn.close()
+
+        print(f" ✅ Índice {modo.upper()} creado en {time.time() - t0:.1f}s")
 
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useCallback } from "react";
 import Link from "next/link";
-import { Search, ArrowRight, RefreshCw } from "lucide-react";
+import { Search, ArrowRight, RefreshCw, User } from "lucide-react";
 import { fetchLexicografoPropuestas } from "@/services/api";
 import { TipoBadge } from "@/components/peruanismos/TipoBadge";
 import { LoadingSpinner } from "@/components/ui/LoadingSpinner";
@@ -24,6 +24,14 @@ const TIPOS = [
   { id: "indeterminado", label: "Indeterminado" },
 ];
 
+const BLOQUES_LETRAS = [
+  { value: "", label: "Todas las letras" },
+  { value: "A-G", label: "Bloque 1: A – G" },
+  { value: "H-P", label: "Bloque 2: H – P" },
+  { value: "Q-Z", label: "Bloque 3: Q – Z" },
+  ..."ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("").map((l) => ({ value: l, label: `Letra ${l}` })),
+];
+
 const REL_LABELS = {
   near_synonym: "Sinónimo",
   has_hyperonym: "Hiperónimo",
@@ -31,8 +39,10 @@ const REL_LABELS = {
 };
 
 export default function LexicografoPage() {
+  const [curador, setCurador] = useState("Curador 1");
   const [estado, setEstado] = useState("pendiente");
   const [filtroTipo, setFiltroTipo] = useState("");
+  const [filtroLetra, setFiltroLetra] = useState("");
   const [incluirYaPresente, setIncluirYaPresente] = useState(false);
   const [queryInput, setQueryInput] = useState("");
   const [debouncedQ, setDebouncedQ] = useState("");
@@ -49,6 +59,20 @@ export default function LexicografoPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
+  // Cargar / guardar alias del curador en localStorage
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const saved = localStorage.getItem("sinapsis_curador");
+    if (saved) setCurador(saved);
+  }, []);
+
+  const handleCuradorChange = (val) => {
+    setCurador(val);
+    if (typeof window !== "undefined") {
+      localStorage.setItem("sinapsis_curador", val.trim() || "Curador 1");
+    }
+  };
+
   useEffect(() => {
     const t = setTimeout(() => {
       setDebouncedQ(queryInput);
@@ -64,6 +88,7 @@ export default function LexicografoPage() {
       const data = await fetchLexicografoPropuestas({
         tipo: filtroTipo || undefined,
         estado,
+        letra: filtroLetra || undefined,
         q: debouncedQ || undefined,
         incluir_ya_presente: incluirYaPresente,
         page,
@@ -77,7 +102,7 @@ export default function LexicografoPage() {
     } finally {
       setLoading(false);
     }
-  }, [estado, filtroTipo, debouncedQ, incluirYaPresente, page]);
+  }, [estado, filtroTipo, filtroLetra, debouncedQ, incluirYaPresente, page]);
 
   useEffect(() => {
     loadData();
@@ -87,27 +112,42 @@ export default function LexicografoPage() {
 
   return (
     <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+      {/* Header + Identificador de Curador */}
+      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
         <div>
           <p className="text-acento text-xs tracking-[0.25em] uppercase mb-2">
-            Fase 4 · Internalización
+            Fase 4 · Internalización (HITL)
           </p>
           <h1 className="font-display text-2xl sm:text-3xl text-niebla leading-tight">
             Bandeja de Curaduría Lexicográfica
           </h1>
           <p className="text-niebla/55 text-sm mt-1.5">
-            Evalúa, corrige y valida las propuestas generadas antes de su integración definitiva en WordNet.
+            Evalúa, corrige y valida las propuestas generadas. El cronómetro TMEP mide cada ficha automáticamente.
           </p>
         </div>
 
-        <button
-          onClick={loadData}
-          className="inline-flex items-center gap-2 self-start sm:self-auto px-3.5 py-2 text-xs rounded-md border border-marino-600/50 text-niebla/70 hover:text-acento hover:border-acento/40 transition-colors"
-        >
-          <RefreshCw className="w-3.5 h-3.5" />
-          Refrescar
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="inline-flex items-center gap-2 bg-marino-900/80 border border-acento/35 rounded-md px-3 py-1.5">
+            <User className="w-3.5 h-3.5 text-acento" />
+            <span className="text-[11px] uppercase tracking-wider text-niebla/50">Curador:</span>
+            <input
+              type="text"
+              value={curador}
+              onChange={(e) => handleCuradorChange(e.target.value)}
+              maxLength={40}
+              placeholder="Tu nombre"
+              className="bg-transparent text-xs font-medium text-niebla w-28 focus:outline-none border-b border-transparent focus:border-acento"
+            />
+          </div>
+
+          <button
+            onClick={loadData}
+            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs rounded-md border border-marino-600/50 text-niebla/70 hover:text-acento hover:border-acento/40 transition-colors"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            Refrescar
+          </button>
+        </div>
       </div>
 
       {/* Pestañas de estado */}
@@ -137,8 +177,8 @@ export default function LexicografoPage() {
         })}
       </div>
 
-      {/* Filtros */}
-      <div className="bg-marino-900/60 border border-marino-600/40 rounded-lg p-4 flex flex-col lg:flex-row lg:items-center gap-3 justify-between">
+      {/* Filtros + Reparto A-Z */}
+      <div className="bg-marino-900/60 border border-marino-600/40 rounded-lg p-4 flex flex-col xl:flex-row xl:items-center gap-3 justify-between">
         <div className="flex flex-wrap gap-1.5">
           {TIPOS.map((t) => (
             <button
@@ -159,6 +199,22 @@ export default function LexicografoPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
+          <select
+            value={filtroLetra}
+            onChange={(e) => {
+              setFiltroLetra(e.target.value);
+              setPage(1);
+            }}
+            className="bg-marino-800 border border-marino-600/50 rounded-md px-2.5 py-1.5 text-xs text-niebla focus:border-acento focus:outline-none"
+            title="Filtrar por bloque alfabético para trabajar en equipo"
+          >
+            {BLOQUES_LETRAS.map((b) => (
+              <option key={b.value} value={b.value}>
+                {b.label}
+              </option>
+            ))}
+          </select>
+
           <label className="inline-flex items-center gap-2 text-xs text-niebla/65 cursor-pointer select-none">
             <input
               type="checkbox"
@@ -179,7 +235,7 @@ export default function LexicografoPage() {
               value={queryInput}
               onChange={(e) => setQueryInput(e.target.value)}
               placeholder="Buscar lema…"
-              className="bg-marino-800 border border-marino-600/50 rounded-md pl-8 pr-3 py-1.5 text-sm text-niebla placeholder:text-niebla/30 w-48 focus:border-acento focus:outline-none"
+              className="bg-marino-800 border border-marino-600/50 rounded-md pl-8 pr-3 py-1.5 text-sm text-niebla placeholder:text-niebla/30 w-44 focus:border-acento focus:outline-none"
             />
           </div>
         </div>

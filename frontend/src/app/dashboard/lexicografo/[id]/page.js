@@ -12,6 +12,10 @@ import {
   History,
   Sparkles,
   BookOpen,
+  Clock,
+  Pause,
+  Play,
+  User,
 } from "lucide-react";
 import {
   fetchPropuestaDetalle,
@@ -48,6 +52,12 @@ const ESTADO_STYLES = {
   rechazado: "bg-red-500/15 text-red-300 border-red-500/30",
 };
 
+function formatearCronometro(segundos) {
+  const mins = Math.floor(segundos / 60);
+  const secs = Math.floor(segundos % 60);
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
 export default function PropuestaDetallePage({ params }) {
   const router = useRouter();
   const { id } = params;
@@ -56,6 +66,12 @@ export default function PropuestaDetallePage({ params }) {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [toast, setToast] = useState({ message: "", type: "info" });
+
+  // Multi-curador + Cronómetro inteligente TMEP
+  const [curador, setCurador] = useState("Curador 1");
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const [manualPaused, setManualPaused] = useState(false);
+  const [tabHidden, setTabHidden] = useState(false);
 
   // Estado curatorial editable
   const [notas, setNotas] = useState("");
@@ -70,8 +86,35 @@ export default function PropuestaDetallePage({ params }) {
   const searchTimeoutRef = useRef(null);
 
   useEffect(() => {
+    if (typeof window !== "undefined") {
+      const saved = localStorage.getItem("sinapsis_curador");
+      if (saved) setCurador(saved);
+    }
+  }, []);
+
+  // Auto-pausa cuando el curador cambia de pestaña
+  useEffect(() => {
+    const onVisibility = () => {
+      setTabHidden(document.visibilityState === "hidden");
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, []);
+
+  // Tick del cronómetro (solo avanza cuando la ficha cargó y está activa)
+  useEffect(() => {
+    if (loading || !data || saving || manualPaused || tabHidden) return;
+    const timer = setInterval(() => {
+      setElapsedSec((prev) => prev + 1);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [loading, data, saving, manualPaused, tabHidden]);
+
+  useEffect(() => {
     const load = async () => {
       setLoading(true);
+      setElapsedSec(0);
+      setManualPaused(false);
       try {
         const res = await fetchPropuestaDetalle(id);
         setData(res);
@@ -90,7 +133,7 @@ export default function PropuestaDetallePage({ params }) {
     load();
   }, [id]);
 
-  // Previsualización viva del grafo si el lexicógrafo cambia synset o relación
+  // Previsualización viva del grafo
   const liveUceForGraph = useMemo(() => {
     if (!data) return null;
     const baseRel = data.relaciones || {};
@@ -172,7 +215,15 @@ export default function PropuestaDetallePage({ params }) {
           ? selectedSynset.offset
           : null;
 
-      await revisarPropuesta(id, decision, notas, nuevoOffset, tipoRelacion);
+      await revisarPropuesta(
+        id,
+        decision,
+        notas,
+        nuevoOffset,
+        tipoRelacion,
+        curador.trim() || "Curador 1",
+        Math.max(1, elapsedSec)
+      );
       router.push("/dashboard/lexicografo");
     } catch (err) {
       setToast({ message: `Error al guardar decisión: ${err.message}`, type: "error" });
@@ -198,6 +249,7 @@ export default function PropuestaDetallePage({ params }) {
   const { peruanismo, clasificacion, relaciones, propuesta, historial_auditoria } = data;
   const candidatosTop = Array.isArray(relaciones?.candidatos) ? relaciones.candidatos : [];
   const evidenciaCriba = relaciones?.evidencia_criba;
+  const ultimoHistorial = historial_auditoria?.[0];
 
   return (
     <div className="max-w-6xl mx-auto space-y-6 pb-12">
@@ -207,8 +259,8 @@ export default function PropuestaDetallePage({ params }) {
         onClose={() => setToast({ message: "", type: "info" })}
       />
 
-      {/* Cabecera */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      {/* Cabecera + Cronómetro TMEP */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="space-y-1">
           <button
             onClick={() => router.back()}
@@ -227,14 +279,58 @@ export default function PropuestaDetallePage({ params }) {
           <p className="text-xs text-niebla/55">{clasificacion.tipo_legible}</p>
         </div>
 
-        <span
-          className={`self-start sm:self-center text-xs uppercase tracking-wider px-3 py-1 rounded-full border font-medium ${
-            ESTADO_STYLES[propuesta.estado_revision] || ESTADO_STYLES.pendiente
-          }`}
-        >
-          Estado: {propuesta.estado_revision}
-        </span>
+        <div className="flex flex-wrap items-center gap-2.5 self-start lg:self-center">
+          {/* Curador activo */}
+          <span className="inline-flex items-center gap-1.5 text-xs px-2.5 py-1.5 rounded-md bg-marino-900/70 border border-marino-600/40 text-niebla/75">
+            <User className="w-3.5 h-3.5 text-acento/80" />
+            {curador}
+          </span>
+
+          {/* Cronómetro TMEP */}
+          <div
+            className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-md border text-xs font-mono ${
+              manualPaused
+                ? "bg-amber-500/10 border-amber-500/35 text-amber-300"
+                : "bg-marino-900 border-acento/40 text-acento"
+            }`}
+            title="Tiempo activo de curaduría (auto-pausa al cambiar de pestaña)"
+          >
+            <Clock className="w-3.5 h-3.5" />
+            <span>{formatearCronometro(elapsedSec)}</span>
+            <button
+              type="button"
+              onClick={() => setManualPaused((p) => !p)}
+              aria-label={manualPaused ? "Reanudar cronómetro" : "Pausar cronómetro"}
+              className="p-0.5 rounded hover:bg-marino-700/60 transition-colors"
+            >
+              {manualPaused ? <Play className="w-3 h-3" /> : <Pause className="w-3 h-3" />}
+            </button>
+          </div>
+
+          <span
+            className={`text-xs uppercase tracking-wider px-3 py-1.5 rounded-full border font-medium ${
+              ESTADO_STYLES[propuesta.estado_revision] || ESTADO_STYLES.pendiente
+            }`}
+          >
+            {propuesta.estado_revision}
+          </span>
+        </div>
       </div>
+
+      {/* Aviso multi-curador si la ficha ya fue evaluada */}
+      {propuesta.estado_revision !== "pendiente" && ultimoHistorial && (
+        <div className="bg-amber-500/10 border border-amber-500/30 rounded-lg px-4 py-3 flex items-start gap-2.5 text-xs text-amber-200">
+          <AlertTriangle className="w-4 h-4 text-amber-400 flex-shrink-0 mt-0.5" />
+          <p>
+            Esta ficha ya fue marcada como <strong>{propuesta.estado_revision}</strong> por{" "}
+            <strong>{ultimoHistorial.lexicografo_id || "un curador"}</strong> el{" "}
+            {ultimoHistorial.creado_en
+              ? new Date(ultimoHistorial.creado_en).toLocaleString("es-PE")
+              : "—"}
+            . Si guardas una nueva decisión, se registrará como una reevaluación en auditoría.
+          </p>
+        </div>
+      )}
 
       {/* Grid principal: Ficha DiPerú + Enganche WordNet */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -247,7 +343,11 @@ export default function PropuestaDetallePage({ params }) {
 
           <div>
             <p className="text-[10px] uppercase tracking-widest text-niebla/45 mb-1.5">
-              Definición ({peruanismo.glosa_origen === "glosa_referida" ? "Referida por remisión" : "Glosa propia"})
+              Definición (
+              {peruanismo.glosa_origen === "glosa_referida"
+                ? "Referida por remisión"
+                : "Glosa propia"}
+              )
             </p>
             <p className="text-base text-niebla leading-relaxed">{peruanismo.glosa}</p>
           </div>
@@ -281,7 +381,9 @@ export default function PropuestaDetallePage({ params }) {
                         >
                           <strong className="capitalize text-acento/85 font-medium">{cat}:</strong>{" "}
                           {m.abrev}
-                          {m.expansion ? <span className="text-niebla/45"> ({m.expansion})</span> : null}
+                          {m.expansion ? (
+                            <span className="text-niebla/45"> ({m.expansion})</span>
+                          ) : null}
                         </span>
                       ))
                     )}
@@ -296,7 +398,6 @@ export default function PropuestaDetallePage({ params }) {
             </div>
           )}
 
-          {/* Evidencia de criba (homógrafo descartado en T1) */}
           {evidenciaCriba && evidenciaCriba.offset_homografo && (
             <div className="bg-red-950/25 border border-red-500/25 rounded-md p-3.5 space-y-1">
               <p className="text-[11px] uppercase tracking-wider text-red-300 font-medium">
@@ -333,7 +434,6 @@ export default function PropuestaDetallePage({ params }) {
             </button>
           </div>
 
-          {/* Selector de Tipo de Relación */}
           <div>
             <p className="text-[10px] uppercase tracking-widest text-niebla/45 mb-2">
               Tipo de relación propuesta
@@ -360,7 +460,6 @@ export default function PropuestaDetallePage({ params }) {
             </div>
           </div>
 
-          {/* Buscador manual MCR */}
           {isSearchOpen && (
             <div className="bg-marino-800 border border-acento/35 rounded-lg p-3.5 space-y-2 relative">
               <label className="block text-[10px] uppercase tracking-wider text-acento">
@@ -403,7 +502,6 @@ export default function PropuestaDetallePage({ params }) {
             </div>
           )}
 
-          {/* Synset seleccionado */}
           {selectedSynset ? (
             <div className="bg-marino-800/80 border border-acento/30 rounded-lg p-4 space-y-2.5">
               <div className="flex items-start justify-between gap-3">
@@ -435,7 +533,6 @@ export default function PropuestaDetallePage({ params }) {
             </div>
           )}
 
-          {/* Top-5 candidatos sugeridos por Fase 3 */}
           {candidatosTop.length > 1 && (
             <div>
               <p className="text-[10px] uppercase tracking-widest text-niebla/45 mb-2">
@@ -491,7 +588,13 @@ export default function PropuestaDetallePage({ params }) {
 
       {/* Panel de Decisión Curatorial */}
       <div className="bg-marino-900/60 border border-marino-600/40 rounded-lg p-6 space-y-4">
-        <h2 className="font-display text-lg text-niebla">Decisión Lexicográfica</h2>
+        <div className="flex items-center justify-between">
+          <h2 className="font-display text-lg text-niebla">Decisión Lexicográfica</h2>
+          <span className="text-xs text-niebla/45 font-mono">
+            Tiempo a registrar: {formatearCronometro(elapsedSec)} ({Math.max(1, elapsedSec)} s)
+          </span>
+        </div>
+
         <textarea
           value={notas}
           onChange={(e) => setNotas(e.target.value)}
@@ -545,14 +648,21 @@ export default function PropuestaDetallePage({ params }) {
             {historial_auditoria.map((h) => (
               <div key={h.id} className="py-3 text-xs space-y-1">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="uppercase font-semibold text-acento">{h.decision}</span>
+                    <span className="text-niebla/70">· {h.lexicografo_id || "Curador"}</span>
+                    {h.tiempo_curaduria_seg != null && (
+                      <span className="text-niebla/55 font-mono">
+                        · {h.tiempo_curaduria_seg}s
+                      </span>
+                    )}
                     {h.tipo_relacion && (
                       <span className="text-niebla/60 font-mono">· {h.tipo_relacion}</span>
                     )}
                     {h.offset_final && (
                       <span className="text-niebla/50 font-mono">
-                        · {h.offset_sugerido && h.offset_sugerido !== h.offset_final
+                        ·{" "}
+                        {h.offset_sugerido && h.offset_sugerido !== h.offset_final
                           ? `${h.offset_sugerido} → ${h.offset_final}`
                           : h.offset_final}
                       </span>

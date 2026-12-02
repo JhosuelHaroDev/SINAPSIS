@@ -3,14 +3,15 @@
 SINAPSIS — Orquestador de procesamiento en vivo (Pipeline SECI)
 Ubicación: backend/app/services/procesamiento.py
 ====================================================================
-Replica fielmente la lógica del pipeline batch (Socialización →
-Externalización → Combinación) para ejecutarlo sobre un RLC individual
-o por lotes directamente desde la web, 100% sobre PostgreSQL (sin MySQL).
+Ejecuta el ciclo automatizado (Externalización + Clasificador ML POS +
+Combinación + Enganche Fase 3) sobre PostgreSQL y registra tiempos reales
+para el indicador TMEP.
 ====================================================================
 """
 
 import os
 import sys
+import time
 import uuid
 import logging
 import subprocess
@@ -20,23 +21,22 @@ from dotenv import load_dotenv
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
-from app.services.combinacion import enganchar_uce
 
-from app.core.database import SessionLocal
+from app.core.database import SessionLocal, ahora_utc
 from app.models import (
     RegistroLexicoCrudo,
     UnidadConocimientoExplicito,
     ReferenciaMCR,
     FormaMCR,
     Incidencia,
+    JobPipeline,
 )
-
-# Funciones puras del pipeline NLP
 from app.nlp.resolver_remisiones import _sanear_rlc, _estado_uce, _GLOSA_BASURA, MAX_SALTOS
 from app.nlp.resolver_categorias import _clasificar_acepcion
-from app.nlp.inferir_categorias_llm import _inferir as _inferir_cat_llm, _mapear as _mapear_cat_llm
+from app.nlp.clasificador_pos import predecir_pos_desde_vector, es_exclamacion_pura
 from app.nlp.ensamblar_embedding_input import ensamblar
 from app.nlp.combinar_clasificar_tipo import CORTE_ALTO, CORTE_BAJO, _vec, _coseno
+from app.services.combinacion import enganchar_uce, extraer_genero_proximo
 
 load_dotenv()
 logger = logging.getLogger(__name__)
@@ -91,68 +91,6 @@ def _resolver_remision_pg(
         return None, "sin_glosa"
 
     return None, "cadena_larga"
-
-
-def _aplicar_capa3_llm(
-    db: Session,
-    rlc_db: RegistroLexicoCrudo,
-    ac: dict,
-    client_anthropic,
-) -> bool:
-    """Infiere categoría gramatical con Claude Haiku para una acepción huérfana apta."""
-    lema = rlc_db.lema
-    num = ac.get("numero")
-    glosa = ac.get("glosa") or ac.get("glosa_referida") or ""
-
-    if not glosa or client_anthropic is None:
-        return False
-
-    crudo = None
-    try:
-        datos, crudo = _inferir_cat_llm(client_anthropic, lema, glosa)
-        categoria = (datos.get("categoria") or "").strip().lower()
-        genero = datos.get("genero_proximo")
-        justif = datos.get("justificacion")
-        confianza = (datos.get("confianza") or "").strip().lower()
-        pos_mcr, estado_pos = _mapear_cat_llm(categoria)
-        revision = confianza == "baja" or estado_pos == "incierto_llm"
-        resultado = categoria or "incierto"
-        detalle = {"respuesta": datos}
-    except Exception as e:
-        categoria = genero = justif = confianza = None
-        pos_mcr, estado_pos = None, "incierto_llm"
-        revision, resultado = True, "error"
-        detalle = {"error": str(e), "crudo": crudo}
-
-    if resultado != "error":
-        ac["categoria_gramatical"] = categoria
-        ac["categoria_origen"] = "inferida_llm"
-        ac["pos_mcr"] = pos_mcr
-        ac["pos_mcr_estado"] = estado_pos
-        ac["inferencia_llm"] = {
-            "genero_proximo": genero,
-            "justificacion": justif,
-            "confianza": confianza,
-        }
-
-    db.add(
-        Incidencia(
-            fase="capa3_categoria",
-            tipo="inferencia_categoria",
-            id_entrada=rlc_db.id_entrada,
-            lema=lema,
-            numero_acepcion=num,
-            glosa=glosa,
-            resultado=resultado,
-            pos_mcr="+".join(pos_mcr) if isinstance(pos_mcr, list) else pos_mcr,
-            genero_proximo=genero,
-            justificacion=justif,
-            confianza=confianza,
-            requiere_revision=revision,
-            detalle=detalle,
-        )
-    )
-    return resultado != "error"
 
 
 def _buscar_candidatos_forma(db: Session, lema: str, pos_mcr: str) -> List[str]:
@@ -213,23 +151,17 @@ class ProcesadorIndividual:
             }
 
     @staticmethod
-    def procesar_pipeline(
-        id_rlc: str,
-        client_openai=None,
-        client_anthropic=None,
-    ) -> Dict[str, Any]:
-        """Ejecuta el pipeline SECI completo (Externalización + Clasificación) sobre un RLC."""
+    def procesar_pipeline(id_rlc: str, client_openai=None) -> Dict[str, Any]:
+        """Ejecuta el pipeline SECI completo (Externalización + ML POS + Combinación) sobre un RLC."""
         import openai
+
+        t0 = time.perf_counter()
 
         if client_openai is None:
             api_key = os.getenv("OPENAI_API_KEY")
             if not api_key:
                 raise RuntimeError("Falta OPENAI_API_KEY en el entorno.")
             client_openai = openai.OpenAI(api_key=api_key)
-
-        if client_anthropic is None and os.getenv("ANTHROPIC_API_KEY"):
-            import anthropic
-            client_anthropic = anthropic.Anthropic()
 
         with SessionLocal() as db:
             db.expire_on_commit = False
@@ -244,7 +176,7 @@ class ProcesadorIndividual:
                 key=lambda a: (a.get("numero") or 0),
             )
 
-            # 1) Saneado de glosas-placeholder (lista válida, no dict)
+            # 1) Saneado de glosas-placeholder
             saneadas = []
             _sanear_rlc(rlc, saneadas)
 
@@ -283,28 +215,20 @@ class ProcesadorIndividual:
             # 3) Categorías Capa 1 (separación + arrastre + mapeo POS MCR)
             last_pos = None
             for ac in aceps:
-                # Respetar inferencia LLM previa si ya existía
-                if ac.get("categoria_origen") == "inferida_llm" and ac.get("pos_mcr_estado") in ("mapeada", "sin_equivalente_mcr"):
+                if ac.get("categoria_origen") in ("inferida_ml", "inferida_llm") and ac.get("pos_mcr_estado") in (
+                    "mapeada",
+                    "sin_equivalente_mcr",
+                ):
                     continue
                 campos, last_pos = _clasificar_acepcion(ac, last_pos)
                 for k, v in campos.items():
                     ac[k] = v
 
-            # 4) Categorías Capa 3 (Claude Haiku para huérfanas aptas)
-            inferidas_llm = 0
+            # 4) Ensamblado fiel del definiens (tanto mapeadas como huérfanas aptas)
             for ac in aceps:
-                if (
-                    ac.get("pos_mcr_estado") == "huerfana"
-                    and ac.get("estado_uce") in ("apta_propia", "apta_referida")
-                ):
-                    if _aplicar_capa3_llm(db, rlc_db, ac, client_anthropic):
-                        inferidas_llm += 1
-
-            # 5) Ensamblado fiel del texto a vectorizar
-            for ac in aceps:
-                if (
-                    ac.get("pos_mcr_estado") == "mapeada"
-                    and ac.get("estado_uce") in ("apta_propia", "apta_referida")
+                if ac.get("estado_uce") in ("apta_propia", "apta_referida") and ac.get("pos_mcr_estado") in (
+                    "mapeada",
+                    "huerfana",
                 ):
                     if ac.get("glosa"):
                         fuente, origen = ac["glosa"], "glosa_propia"
@@ -313,11 +237,68 @@ class ProcesadorIndividual:
                     ac["embedding_input_gloss"] = ensamblar(fuente)
                     ac["embedding_input_origen"] = origen
 
-            # Persistir mutaciones JSONB en RLC
-            flag_modified(rlc_db, "rlc_json")
-            db.commit()
+            # 5) Capa 3 con Modelo ML propio sobre embeddings de 3,072d (reemplaza a Haiku)
+            vectores_huerfanas: Dict[int, List[float]] = {}
+            inferidas_ml = 0
+            huerfanas_a_vectorizar = []
 
-            # 6) Poblar UCEs (idempotente)
+            for ac in aceps:
+                if (
+                    ac.get("pos_mcr_estado") == "huerfana"
+                    and ac.get("estado_uce") in ("apta_propia", "apta_referida")
+                ):
+                    texto_h = ac.get("embedding_input_gloss") or ""
+                    if es_exclamacion_pura(texto_h):
+                        pred = predecir_pos_desde_vector(None, texto_h)
+                        ac["categoria_gramatical"] = pred["categoria"]
+                        ac["categoria_origen"] = "inferida_ml"
+                        ac["pos_mcr"] = pred["pos_mcr"]
+                        ac["pos_mcr_estado"] = pred["pos_mcr_estado"]
+                        ac["inferencia_ml"] = pred
+                        inferidas_ml += 1
+                    elif texto_h:
+                        huerfanas_a_vectorizar.append(ac)
+
+            if huerfanas_a_vectorizar:
+                resp_h = client_openai.embeddings.create(
+                    model=EMBEDDING_MODEL,
+                    input=[a["embedding_input_gloss"] for a in huerfanas_a_vectorizar],
+                    dimensions=EMBEDDING_DIM,
+                )
+                for d in resp_h.data:
+                    ac = huerfanas_a_vectorizar[d.index]
+                    vec_h = d.embedding
+                    vectores_huerfanas[ac.get("numero")] = vec_h
+
+                    pred = predecir_pos_desde_vector(vec_h, ac.get("embedding_input_gloss"))
+                    ac["categoria_gramatical"] = pred["categoria"]
+                    ac["categoria_origen"] = "inferida_ml"
+                    ac["pos_mcr"] = pred["pos_mcr"]
+                    ac["pos_mcr_estado"] = pred["pos_mcr_estado"]
+                    ac["inferencia_ml"] = pred
+                    inferidas_ml += 1
+
+                    db.add(
+                        Incidencia(
+                            fase="capa3_ml_pos",
+                            tipo="inferencia_categoria_ml",
+                            id_entrada=rlc_db.id_entrada,
+                            lema=lema,
+                            numero_acepcion=ac.get("numero"),
+                            glosa=ac.get("embedding_input_gloss"),
+                            resultado=pred["categoria"],
+                            pos_mcr=pred["pos_mcr"],
+                            genero_proximo=extraer_genero_proximo(
+                                ac.get("embedding_input_gloss"), pred["pos_mcr"] or "n"
+                            ),
+                            justificacion=pred["justificacion"],
+                            confianza=pred["confianza"],
+                            requiere_revision=pred["requiere_revision"],
+                            detalle=pred,
+                        )
+                    )
+
+            # 6) Poblar UCEs (reutilizando vectores de huérfanas ya calculados)
             uces_rlc: List[UnidadConocimientoExplicito] = []
             for ac in aceps:
                 if (
@@ -331,6 +312,7 @@ class ProcesadorIndividual:
                 texto = ac.get("embedding_input_gloss")
                 pos_raw = ac.get("pos_mcr")
                 pos = "+".join(pos_raw) if isinstance(pos_raw, list) else pos_raw
+                vec_precargado = vectores_huerfanas.get(num)
 
                 uce_db = (
                     db.query(UnidadConocimientoExplicito)
@@ -346,7 +328,7 @@ class ProcesadorIndividual:
                         pos_mcr=pos,
                         base_gloss=base,
                         embedding_input_gloss=texto,
-                        vector=None,
+                        vector=vec_precargado,
                         glosa_origen=ac.get("embedding_input_origen"),
                         marcas=ac.get("marcas_clasificadas"),
                         ejemplo=ac.get("ejemplo"),
@@ -357,10 +339,11 @@ class ProcesadorIndividual:
                     )
                     db.add(uce_db)
                 else:
-                    # Actualizar texto/metadatos si cambiaron (ej. tras limpieza manual)
                     if uce_db.embedding_input_gloss != texto:
                         uce_db.embedding_input_gloss = texto
-                        uce_db.vector = None
+                        uce_db.vector = vec_precargado
+                    elif uce_db.vector is None and vec_precargado is not None:
+                        uce_db.vector = vec_precargado
                     uce_db.base_gloss = base
                     uce_db.pos_mcr = pos
                     uce_db.glosa_origen = ac.get("embedding_input_origen")
@@ -369,7 +352,7 @@ class ProcesadorIndividual:
 
                 uces_rlc.append(uce_db)
 
-            # Determinar estado de procesamiento del RLC y motivos si no generó UCEs
+            # Estado de procesamiento del RLC
             tiene_remision_pendiente = any(
                 ac.get("remision_estado") == "destino_ausente" for ac in aceps
             )
@@ -377,7 +360,6 @@ class ProcesadorIndividual:
                 "remision_pendiente": sum(1 for ac in aceps if ac.get("remision_estado") == "destino_ausente"),
                 "sin_equivalente_mcr": sum(1 for ac in aceps if ac.get("pos_mcr_estado") == "sin_equivalente_mcr"),
                 "vacias_o_hueco": sum(1 for ac in aceps if ac.get("estado_uce") == "vacia"),
-                "incierto_llm": sum(1 for ac in aceps if ac.get("pos_mcr_estado") == "incierto_llm"),
             }
 
             if tiene_remision_pendiente:
@@ -396,11 +378,11 @@ class ProcesadorIndividual:
                     "estado_procesamiento": rlc_db.estado_procesamiento,
                     "motivos_descarte": {k: v for k, v in motivos_descarte.items() if v > 0},
                     "pasos_completados": ["remisiones", "categorias", "ensamblado"],
-                    "inferidas_llm": inferidas_llm,
+                    "inferidas_ml": inferidas_ml,
                     "uces_creados": [],
                 }
 
-            # 7) Vectorizar solo los UCEs sin vector (idempotente)
+            # 7) Vectorizar solo UCEs restantes sin vector
             sin_vector = [u for u in uces_rlc if u.vector is None and u.embedding_input_gloss]
             if sin_vector:
                 res = client_openai.embeddings.create(
@@ -422,7 +404,6 @@ class ProcesadorIndividual:
                 cands_por_uce[uce.id_uce] = cands
                 todos_cands.update(cands)
 
-            # Cargar en bloque los vectores de los synsets candidatos
             ref_vecs = {}
             if todos_cands:
                 for off, vec in (
@@ -435,13 +416,11 @@ class ProcesadorIndividual:
             for uce in uces_rlc:
                 cands = cands_por_uce[uce.id_uce]
                 if not cands:
-                    # Rama Ausente: Tipo 2 léxico por definición
                     uce.tipo_peruanismo = "tipo_2_lexico"
                     uce.offset_mcr = None
                     uce.sim_mcr = None
                     continue
 
-                # Rama Presente: coseno máximo contra los sentidos de esa forma
                 vp = _vec(uce.vector)
                 mejor_sim, mejor_off = -1.0, None
                 if vp is not None:
@@ -475,6 +454,13 @@ class ProcesadorIndividual:
             # 9) Combinación Paso 3: Enganche semántico (Sinónimo / Hiperónimo + grafo)
             for uce in uces_rlc:
                 enganchar_uce(db, uce, commit=False)
+
+            # Registrar tiempo automático real por acepción (para TMEP)
+            duracion_total = time.perf_counter() - t0
+            tiempo_por_uce = round(duracion_total / max(1, len(uces_rlc)), 3)
+            for uce in uces_rlc:
+                uce.tiempo_auto_seg = tiempo_por_uce
+
             db.commit()
 
             uces_serializadas = [
@@ -484,16 +470,19 @@ class ProcesadorIndividual:
                     "pos_mcr": u.pos_mcr,
                     "glosa": u.base_gloss,
                     "tipo_peruanismo": u.tipo_peruanismo,
+                    "relacion_propuesta": (u.relaciones or {}).get("relacion_propuesta"),
                     "forma_en_mcr": u.forma_en_mcr,
                     "sim_mcr": u.sim_mcr,
                     "offset_mcr": u.offset_mcr,
-                    "relacion_propuesta": (u.relaciones or {}).get("relacion_propuesta"),
+                    "tiempo_auto_seg": u.tiempo_auto_seg,
                 }
                 for u in uces_rlc
             ]
 
             return {
                 "lema": lema,
+                "estado_procesamiento": rlc_db.estado_procesamiento,
+                "motivos_descarte": {k: v for k, v in motivos_descarte.items() if v > 0},
                 "pasos_completados": [
                     "remisiones",
                     "categorias",
@@ -503,27 +492,19 @@ class ProcesadorIndividual:
                     "forma",
                     "clasificado",
                 ],
-                "inferidas_llm": inferidas_llm,
+                "inferidas_ml": inferidas_ml,
+                "tiempo_total_seg": round(duracion_total, 3),
                 "uces_creados": uces_serializadas,
-                "estado_procesamiento": rlc_db.estado_procesamiento,
-                "motivos_descarte": {k: v for k, v in motivos_descarte.items() if v > 0},
             }
-
 
     @staticmethod
     def ejecutar_lote_analista(job_id: str, ids_rlc: List[str]):
         """Procesa una lista de RLCs en segundo plano actualizando JobPipeline."""
         import openai
-        from app.core.database import ahora_utc
-        from app.models import JobPipeline
 
         job_uuid = uuid.UUID(job_id)
         api_key = os.getenv("OPENAI_API_KEY")
         client_openai = openai.OpenAI(api_key=api_key) if api_key else None
-        client_anthropic = None
-        if os.getenv("ANTHROPIC_API_KEY"):
-            import anthropic
-            client_anthropic = anthropic.Anthropic()
 
         errores = []
         exitosos = 0
@@ -545,9 +526,7 @@ class ProcesadorIndividual:
             for idx, id_rlc in enumerate(ids_rlc, 1):
                 try:
                     res = ProcesadorIndividual.procesar_pipeline(
-                        id_rlc,
-                        client_openai=client_openai,
-                        client_anthropic=client_anthropic,
+                        id_rlc, client_openai=client_openai
                     )
                     exitosos += 1
                     n_uces = len(res.get("uces_creados", []))
@@ -598,9 +577,6 @@ class ProcesadorIndividual:
     @staticmethod
     def ejecutar_lote_enganche(job_id: str, ids_uce: List[str]):
         """Genera relaciones de enganche (Fase 3) para UCEs existentes en segundo plano."""
-        from app.core.database import ahora_utc
-        from app.models import JobPipeline
-
         job_uuid = uuid.UUID(job_id)
         exitosos = 0
         fallidos = 0
@@ -620,6 +596,7 @@ class ProcesadorIndividual:
 
             for idx, uid_str in enumerate(ids_uce, 1):
                 with SessionLocal() as db:
+                    t_item = time.perf_counter()
                     try:
                         uce = (
                             db.query(UnidadConocimientoExplicito)
@@ -628,7 +605,10 @@ class ProcesadorIndividual:
                         )
                         if not uce:
                             raise ValueError("UCE no encontrado")
-                        rel = enganchar_uce(db, uce, commit=True)
+                        rel = enganchar_uce(db, uce, commit=False)
+                        if uce.tiempo_auto_seg is None:
+                            uce.tiempo_auto_seg = round(time.perf_counter() - t_item, 3)
+                        db.commit()
                         exitosos += 1
                         item_txt = uce.lema
                         msg = f"[{idx}/{len(ids_uce)}] {uce.lema} → {rel.get('relacion_propuesta', 'ok')}"
@@ -639,7 +619,6 @@ class ProcesadorIndividual:
                         item_txt = uid_str
                         msg = f"[{idx}/{len(ids_uce)}] Error: {str(e)[:120]}"
 
-                    # Actualizar progreso cada 5 items o al final para no saturar commits
                     if idx % 5 == 0 or idx == len(ids_uce):
                         job = db.query(JobPipeline).filter_by(id_job=job_uuid).first()
                         if job:

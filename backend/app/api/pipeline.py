@@ -36,6 +36,8 @@ from app.services.metricas import (
     generar_csv_ficha_cpw,
     generar_csv_ficha_prs,
     generar_reporte_markdown_post_test,
+    generar_csv_ficha_csp,
+    generar_csv_ficha_tmep,
 )
 
 router = APIRouter(prefix="/api", tags=["pipeline"])
@@ -339,6 +341,7 @@ def _obtener_registros_auditoria(
                     "offset_sugerido": a.offset_sugerido,
                     "offset_final": a.offset_final,
                     "tipo_relacion": a.tipo_relacion,
+                    "tiempo_curaduria_seg": a.tiempo_curaduria_seg,
                     "actor": a.lexicografo_id or "Lexicógrafo",
                     "creado_en": a.creado_en.isoformat() if a.creado_en else None,
                     "_sort": a.creado_en.timestamp() if a.creado_en else 0.0,
@@ -406,7 +409,7 @@ def exportar_auditoria_csv(
     campos = [
         "uid", "origen", "fase", "tipo", "lema", "numero_acepcion", "pos_mcr",
         "resultado", "confianza", "requiere_revision", "offset_sugerido",
-        "offset_final", "tipo_relacion", "actor", "justificacion", "creado_en",
+        "offset_final", "tipo_relacion", "tiempo_curaduria_seg", "actor", "justificacion", "creado_en",
     ]
     writer = csv.DictWriter(buffer, fieldnames=campos, extrasaction="ignore")
     writer.writeheader()
@@ -457,4 +460,26 @@ def exportar_reporte_post_test(db=Depends(get_db)):
         iter([contenido]),
         media_type="text/markdown; charset=utf-8",
         headers={"Content-Disposition": "attachment; filename=reporte_post_test_sinapsis.md"},
+    )
+
+@router.get("/metricas/exportar/csp")
+@router.get("/metricas/exportar/cpw")
+def exportar_ficha_csp(db=Depends(get_db)):
+    """Descarga la Ficha de Registro N.º 1 (CSP Pre y Post-Test) en CSV."""
+    contenido = generar_csv_ficha_csp(db)
+    return StreamingResponse(
+        iter([contenido]),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": "attachment; filename=ficha_1_csp_post_test.csv"},
+    )
+
+
+@router.get("/metricas/exportar/tmep")
+def exportar_ficha_tmep(db=Depends(get_db)):
+    """Descarga la Ficha de Registro N.º 3 (TMEP — Eficiencia Operativa) en CSV."""
+    contenido = generar_csv_ficha_tmep(db)
+    return StreamingResponse(
+        iter([contenido]),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": "attachment; filename=ficha_3_tmep_post_test.csv"},
     )

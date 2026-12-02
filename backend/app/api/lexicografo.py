@@ -42,6 +42,7 @@ def get_propuestas(
     tipo: Optional[str] = Query(None),
     estado: str = Query("pendiente"),
     q: Optional[str] = Query(None),
+    letra: Optional[str] = Query(None),
     incluir_ya_presente: bool = Query(False),
     page: int = Query(1, ge=1),
     size: int = Query(20, ge=1, le=100),
@@ -64,6 +65,18 @@ def get_propuestas(
     elif not incluir_ya_presente and estado == "pendiente":
         query = query.filter(U.tipo_peruanismo != "ya_presente")
 
+    if letra:
+        l_clean = letra.strip().lower()
+        if "-" in l_clean:
+            ini, fin = [x.strip() for x in l_clean.split("-", 1)]
+            if ini and fin:
+                query = query.filter(
+                    func.lower(func.substr(U.lema, 1, 1)) >= ini,
+                    func.lower(func.substr(U.lema, 1, 1)) <= fin,
+                )
+        else:
+            query = query.filter(func.lower(func.substr(U.lema, 1, 1)) == l_clean[0])
+
     if q:
         query = query.filter(U.lema.ilike(f"%{q.strip()}%"))
 
@@ -74,6 +87,7 @@ def get_propuestas(
         .limit(size)
         .all()
     )
+    
 
     return {
         "total": total,
@@ -166,6 +180,7 @@ def get_propuesta_detalle(id_uce: str, db: Session = Depends(get_db)) -> Any:
                 "notas": h.notas,
                 "lexicografo_id": h.lexicografo_id,
                 "creado_en": h.creado_en.isoformat() if h.creado_en else None,
+                "tiempo_curaduria_seg": h.tiempo_curaduria_seg
             }
             for h in historial
         ],
@@ -207,6 +222,8 @@ class RevisarRequest(BaseModel):
     notas: str = ""
     nuevo_offset: Optional[str] = None
     tipo_relacion: Optional[str] = None
+    lexicografo_id: Optional[str] = "lexicografo_demo"
+    tiempo_curaduria_seg: Optional[float] = None
 
 
 @router.post("/revisar/{id_uce}")
@@ -303,11 +320,17 @@ def revisar_propuesta(id_uce: str, req: RevisarRequest, db: Session = Depends(ge
         # Auditoría transaccional para TODAS las decisiones (aceptar, observar y rechazar)
         auditoria = AuditoriaValidacion(
             id_uce=uid,
+            lexicografo_id=(req.lexicografo_id or "lexicografo_demo").strip()[:50],
             decision=req.decision,
             offset_sugerido=offset_sugerido,
             offset_final=uce.offset_mcr,
             tipo_relacion=relacion_final,
             notas=req.notas.strip(),
+            tiempo_curaduria_seg=(
+                round(float(req.tiempo_curaduria_seg), 2)
+                if req.tiempo_curaduria_seg is not None and req.tiempo_curaduria_seg >= 0
+                else None
+            ),
         )
         db.add(auditoria)
         db.commit()

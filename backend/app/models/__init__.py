@@ -169,6 +169,7 @@ class UnidadConocimientoExplicito(Base):
     # -- Bloque 4: revisión humana (Lexicógrafo) ------------------------------
     estado_revision       = Column(String, default="pendiente")       # pendiente | aceptado | rechazado | observado
     notas_revision        = Column(Text)                              # comentarios del lexicógrafo
+    tiempo_auto_seg       = Column(Float)  # segundos de cómputo automático (Fases 1-3)
 
     creado_en             = Column(DateTime(timezone=True), default=ahora_utc)
 
@@ -231,6 +232,7 @@ class AuditoriaValidacion(Base):
     offset_final    = Column(String(20))
     tipo_relacion   = Column(String(30))  # near_synonym | has_hyperonym | variante_existente
     notas           = Column(Text)
+    tiempo_curaduria_seg  = Column(Float)  # segundos activos de curaduría HITL (Fase 4)
     creado_en       = Column(DateTime(timezone=True), default=ahora_utc)
 
 

@@ -82,17 +82,21 @@ export function getAuditoriaExportUrl({ origen, fase, q, revision } = {}) {
   return url.toString();
 }
 
-// ── Métricas Pre-Test vs. Post-Test (Fase 5) ─────────────────────────────────
+// ── Métricas Pre-Test vs. Post-Test (CSP, PRS, TMEP) ─────────────────────────
 export function fetchMetricasPostTest() {
   return fetchJSON("/api/metricas/post-test");
 }
 
-export function getExportCpwUrl() {
-  return new URL("/api/metricas/exportar/cpw", API_URL).toString();
+export function getExportCspUrl() {
+  return new URL("/api/metricas/exportar/csp", API_URL).toString();
 }
 
 export function getExportPrsUrl() {
   return new URL("/api/metricas/exportar/prs", API_URL).toString();
+}
+
+export function getExportTmepUrl() {
+  return new URL("/api/metricas/exportar/tmep", API_URL).toString();
 }
 
 export function getExportReporteUrl() {
@@ -194,12 +198,13 @@ export function fetchLexicografoPropuestas(arg1, estado = "pendiente", page = 1,
       tipo,
       estado: est = "pendiente",
       q,
+      letra,
       incluir_ya_presente,
       page: p = 1,
       size: s = 20,
     } = arg1;
     return fetchJSON("/api/lexicografo/propuestas", {
-      tipo, estado: est, q, incluir_ya_presente, page: p, size: s,
+      tipo, estado: est, q, letra, incluir_ya_presente, page: p, size: s,
     });
   }
   return fetchJSON("/api/lexicografo/propuestas", { tipo: arg1, estado, page, size });
@@ -218,12 +223,16 @@ export function revisarPropuesta(
   decision,
   notas = "",
   nuevo_offset = null,
-  tipo_relacion = null
+  tipo_relacion = null,
+  lexicografo_id = "lexicografo_demo",
+  tiempo_curaduria_seg = null
 ) {
   return sendJSON(`/api/lexicografo/revisar/${id_uce}`, "POST", {
     decision,
     notas,
     nuevo_offset,
     tipo_relacion,
+    lexicografo_id,
+    tiempo_curaduria_seg,
   });
 }

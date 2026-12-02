@@ -27,7 +27,7 @@ playwright==1.60.0
 # 5. Procesamiento de Lenguaje Natural e IA (Fase de Vectorización)
 nltk==3.8.1
 spacy==3.7.4
-scikit-learn==1.4.1.post1
+scikit-learn==1.6.1
 scipy>=1.11.0
 numpy==1.26.4
 
