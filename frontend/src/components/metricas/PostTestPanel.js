@@ -289,15 +289,14 @@ export function PostTestPanel({ metricas }) {
             <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-marino-600/25 text-xs">
               <span className="inline-flex items-center gap-1.5 text-niebla/50">
                 <Users className="w-3.5 h-3.5 text-acento/75" />
-                Avance por curador:
+                Promedio por curador:
               </span>
               {curadores.map(([nombre, info]) => (
                 <span
                   key={nombre}
                   className="px-2.5 py-0.5 rounded-full bg-marino-900 border border-marino-600/40 text-niebla/80"
                 >
-                  <strong className="text-acento">{nombre}</strong>: {info.uces} UCEs (prom.{" "}
-                  {info.prom_seg}s)
+                  <strong className="text-acento">{nombre}</strong>: prom. {info.prom_seg}s
                 </span>
               ))}
             </div>

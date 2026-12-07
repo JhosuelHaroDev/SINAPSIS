@@ -75,6 +75,8 @@ def main():
         n_inc = scur.fetchone()[0]
         scur.execute("SELECT COUNT(*) FROM linea_base_mcr;")
         n_base = scur.fetchone()[0]
+        scur.execute("SELECT COUNT(*) FROM auditoria_validacion;")
+        n_aud = scur.fetchone()[0]
 
         print("=" * 64)
         print(" SINCRONIZACIÓN LOCAL (DOCKER) -> RAILWAY")
@@ -83,6 +85,7 @@ def main():
         print(f"   UCE (+ vectores + relaciones) : {n_uce:,}")
         print(f"   Incidencias ML / auditoría    : {n_inc:,}")
         print(f"   Línea base Pre-Test           : {n_base:,}")
+        print(f"   Auditoría / tiempos TMEP      : {n_aud:,}")
         print("   ⚠️  Se limpiarán datos operativos previos en Railway")
         print("       (referencia_mcr y forma_mcr quedan INTACTOS).")
         print("=" * 64)
@@ -197,6 +200,30 @@ def main():
             hechos += len(lote)
             if hechos % 500 == 0 or hechos == n_uce:
                 print(f"   ... {hechos:,}/{n_uce:,} UCEs")
+
+        # 3.5) Sincronizar auditoria_validacion (decisiones + tiempos TMEP)
+        print("[3.5/5] Sincronizando auditoria_validacion...")
+        scur.execute("""
+            SELECT id_uce, lexicografo_id, decision, offset_sugerido,
+                   offset_final, tipo_relacion, notas, tiempo_curaduria_seg, creado_en
+            FROM auditoria_validacion
+            ORDER BY id ASC;
+        """)
+        aud_rows = scur.fetchall()
+        if aud_rows:
+            execute_values(
+                dcur,
+                """
+                INSERT INTO auditoria_validacion
+                    (id_uce, lexicografo_id, decision, offset_sugerido,
+                     offset_final, tipo_relacion, notas, tiempo_curaduria_seg, creado_en)
+                VALUES %s;
+                """,
+                aud_rows,
+                page_size=500,
+            )
+            dst.commit()
+        print(f"   ✓ {len(aud_rows):,} registros de auditoría sincronizados.")
 
         # 4) Sincronizar incidencias_procesamiento
         print("[4/5] Sincronizando incidencias_procesamiento...")

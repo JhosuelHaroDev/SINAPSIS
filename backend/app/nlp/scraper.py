@@ -87,7 +87,7 @@ GUARDAR_HTML      = False
 
 # HEADLESS=False abre el navegador para VER el challenge del WAF (diagnóstico).
 # Para el barrido censal definitivo conviene volver a True (sin ventana, más rápido).
-HEADLESS        = False
+HEADLESS        = True
 SELECTOR_LEMA   = "div#ListaEntradaIndex h4.text-red b"
 SELECTOR_FIN    = "div#ListaEntradaIndex a h5.text-red"   # pie prev/sig: marca fin de la entrada
 TIMEOUT_NAV     = 30000      # ms para que la navegación 'commit' devuelva
