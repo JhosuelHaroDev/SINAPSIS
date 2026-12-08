@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useRef, useMemo } from "react";
+import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
@@ -16,6 +16,8 @@ import {
   Pause,
   Play,
   User,
+  ListChecks,
+  CheckCircle2,
 } from "lucide-react";
 import {
   fetchPropuestaDetalle,
@@ -77,6 +79,7 @@ export default function PropuestaDetallePage({ params }) {
   const [notas, setNotas] = useState("");
   const [selectedSynset, setSelectedSynset] = useState(null);
   const [tipoRelacion, setTipoRelacion] = useState("has_hyperonym");
+  const [rightTab, setRightTab] = useState("candidatos"); // "candidatos" | "grafo"
 
   // Buscador manual MCR
   const [isSearchOpen, setIsSearchOpen] = useState(false);
@@ -92,7 +95,6 @@ export default function PropuestaDetallePage({ params }) {
     }
   }, []);
 
-  // Auto-pausa cuando el curador cambia de pestaña
   useEffect(() => {
     const onVisibility = () => {
       setTabHidden(document.visibilityState === "hidden");
@@ -101,7 +103,6 @@ export default function PropuestaDetallePage({ params }) {
     return () => document.removeEventListener("visibilitychange", onVisibility);
   }, []);
 
-  // Tick del cronómetro (solo avanza cuando la ficha cargó y está activa)
   useEffect(() => {
     if (loading || !data || saving || manualPaused || tabHidden) return;
     const timer = setInterval(() => {
@@ -115,6 +116,7 @@ export default function PropuestaDetallePage({ params }) {
       setLoading(true);
       setElapsedSec(0);
       setManualPaused(false);
+      setRightTab("candidatos");
       try {
         const res = await fetchPropuestaDetalle(id);
         setData(res);
@@ -133,7 +135,55 @@ export default function PropuestaDetallePage({ params }) {
     load();
   }, [id]);
 
-  // Previsualización viva del grafo
+  const handleDecision = useCallback(
+    async (decision) => {
+      if (saving) return;
+      if ((decision === "rechazar" || decision === "observar") && !notas.trim()) {
+        setToast({
+          message: "Escribe un motivo en las notas para observar o rechazar la propuesta.",
+          type: "error",
+        });
+        return;
+      }
+
+      setSaving(true);
+      try {
+        const offsetOriginal = data?.synset_mas_cercano?.offset || null;
+        const nuevoOffset =
+          selectedSynset && selectedSynset.offset !== offsetOriginal
+            ? selectedSynset.offset
+            : null;
+
+        await revisarPropuesta(
+          id,
+          decision,
+          notas,
+          nuevoOffset,
+          tipoRelacion,
+          curador.trim() || "Curador 1",
+          Math.max(1, elapsedSec)
+        );
+        router.push("/dashboard/lexicografo");
+      } catch (err) {
+        setToast({ message: `Error al guardar decisión: ${err.message}`, type: "error" });
+        setSaving(false);
+      }
+    },
+    [saving, notas, data, selectedSynset, id, tipoRelacion, curador, elapsedSec, router]
+  );
+
+  // Atajo Ctrl+Enter para aceptar rápidamente
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && !loading && data && !saving) {
+        e.preventDefault();
+        handleDecision("aceptar");
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handleDecision, loading, data, saving]);
+
   const liveUceForGraph = useMemo(() => {
     if (!data) return null;
     const baseRel = data.relaciones || {};
@@ -198,39 +248,6 @@ export default function PropuestaDetallePage({ params }) {
     }, 350);
   };
 
-  const handleDecision = async (decision) => {
-    if ((decision === "rechazar" || decision === "observar") && !notas.trim()) {
-      setToast({
-        message: "Escribe un motivo en las notas para observar o rechazar la propuesta.",
-        type: "error",
-      });
-      return;
-    }
-
-    setSaving(true);
-    try {
-      const offsetOriginal = data?.synset_mas_cercano?.offset || null;
-      const nuevoOffset =
-        selectedSynset && selectedSynset.offset !== offsetOriginal
-          ? selectedSynset.offset
-          : null;
-
-      await revisarPropuesta(
-        id,
-        decision,
-        notas,
-        nuevoOffset,
-        tipoRelacion,
-        curador.trim() || "Curador 1",
-        Math.max(1, elapsedSec)
-      );
-      router.push("/dashboard/lexicografo");
-    } catch (err) {
-      setToast({ message: `Error al guardar decisión: ${err.message}`, type: "error" });
-      setSaving(false);
-    }
-  };
-
   if (loading) return <LoadingSpinner text="Cargando ficha de curaduría…" />;
   if (!data) {
     return (
@@ -251,47 +268,60 @@ export default function PropuestaDetallePage({ params }) {
   const evidenciaCriba = relaciones?.evidencia_criba;
   const ultimoHistorial = historial_auditoria?.[0];
 
+  const handleSeleccionarHomografo = () => {
+    if (!evidenciaCriba?.offset_homografo) return;
+    setSelectedSynset({
+      offset: evidenciaCriba.offset_homografo,
+      sinonimos: evidenciaCriba.sinonimos_homografo || peruanismo.lema,
+      glosa_es: evidenciaCriba.glosa_es_homografo,
+      similitud: evidenciaCriba.sim_homografo,
+    });
+    setTipoRelacion("variante_existente");
+  };
+
   return (
-    <div className="max-w-6xl mx-auto space-y-6 pb-12">
+    <div className="w-full max-w-[1600px] mx-auto space-y-4 pb-8">
       <Toast
         message={toast.message}
         type={toast.type}
         onClose={() => setToast({ message: "", type: "info" })}
       />
 
-      {/* Cabecera + Cronómetro TMEP */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div className="space-y-1">
+      {/* Cabecera compacta en una sola franja */}
+      <div className="flex flex-wrap items-center justify-between gap-3 bg-marino-900/60 border border-marino-600/35 rounded-lg px-4 py-3">
+        <div className="flex flex-wrap items-center gap-3 min-w-0">
           <button
             onClick={() => router.back()}
-            className="inline-flex items-center gap-1.5 text-xs text-niebla/50 hover:text-acento transition-colors mb-1"
+            className="inline-flex items-center gap-1 text-xs px-2.5 py-1.5 rounded-md border border-marino-600/50 text-niebla/70 hover:text-acento hover:border-acento/40 transition-colors"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            Volver a curaduría
+            Volver
           </button>
-          <div className="flex flex-wrap items-center gap-3">
-            <h1 className="font-display text-3xl text-niebla">{peruanismo.lema}</h1>
-            <span className="text-xs font-mono px-2 py-0.5 rounded bg-marino-900 border border-marino-600/50 text-niebla/70">
-              POS: {peruanismo.pos} · Acep. #{peruanismo.numero_acepcion}
-            </span>
-            <TipoBadge tipo={clasificacion.tipo} />
-          </div>
-          <p className="text-xs text-niebla/55">{clasificacion.tipo_legible}</p>
+
+          <h1 className="font-display text-2xl text-niebla leading-none">{peruanismo.lema}</h1>
+
+          <span className="text-xs font-mono px-2 py-0.5 rounded bg-marino-800 border border-marino-600/50 text-niebla/75">
+            {peruanismo.pos} · #{peruanismo.numero_acepcion}
+          </span>
+
+          <TipoBadge tipo={clasificacion.tipo} />
+
+          <span className="text-xs text-niebla/45 hidden xl:inline truncate">
+            {clasificacion.tipo_legible}
+          </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 self-start lg:self-center">
-          {/* Curador activo */}
-          <span className="inline-flex items-center gap-1.5 text-xs px-2.5 py-1.5 rounded-md bg-marino-900/70 border border-marino-600/40 text-niebla/75">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-md bg-marino-800/80 border border-marino-600/40 text-niebla/75">
             <User className="w-3.5 h-3.5 text-acento/80" />
             {curador}
           </span>
 
-          {/* Cronómetro TMEP */}
           <div
-            className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-md border text-xs font-mono ${
+            className={`inline-flex items-center gap-2 px-2.5 py-1 rounded-md border text-xs font-mono ${
               manualPaused
                 ? "bg-amber-500/10 border-amber-500/35 text-amber-300"
-                : "bg-marino-900 border-acento/40 text-acento"
+                : "bg-marino-800 border-acento/40 text-acento"
             }`}
             title="Tiempo activo de curaduría (auto-pausa al cambiar de pestaña)"
           >
@@ -308,7 +338,7 @@ export default function PropuestaDetallePage({ params }) {
           </div>
 
           <span
-            className={`text-xs uppercase tracking-wider px-3 py-1.5 rounded-full border font-medium ${
+            className={`text-[11px] uppercase tracking-wider px-2.5 py-1 rounded-full border font-medium ${
               ESTADO_STYLES[propuesta.estado_revision] || ESTADO_STYLES.pendiente
             }`}
           >
@@ -317,362 +347,376 @@ export default function PropuestaDetallePage({ params }) {
         </div>
       </div>
 
-      {/* Aviso multi-curador si la ficha ya fue evaluada */}
+      {/* Aviso multi-curador si ya fue revisada */}
       {propuesta.estado_revision !== "pendiente" && ultimoHistorial && (
-        <div className="bg-amber-500/10 border border-amber-500/30 rounded-lg px-4 py-3 flex items-start gap-2.5 text-xs text-amber-200">
-          <AlertTriangle className="w-4 h-4 text-amber-400 flex-shrink-0 mt-0.5" />
+        <div className="bg-amber-500/10 border border-amber-500/30 rounded-lg px-4 py-2.5 flex items-center gap-2.5 text-xs text-amber-200">
+          <AlertTriangle className="w-4 h-4 text-amber-400 flex-shrink-0" />
           <p>
-            Esta ficha ya fue marcada como <strong>{propuesta.estado_revision}</strong> por{" "}
-            <strong>{ultimoHistorial.lexicografo_id || "un curador"}</strong> el{" "}
-            {ultimoHistorial.creado_en
-              ? new Date(ultimoHistorial.creado_en).toLocaleString("es-PE")
-              : "—"}
-            . Si guardas una nueva decisión, se registrará como una reevaluación en auditoría.
+            Ficha ya evaluada como <strong>{propuesta.estado_revision}</strong> por{" "}
+            <strong>{ultimoHistorial.lexicografo_id || "un curador"}</strong>. Guardar una nueva
+            decisión quedará registrado como reevaluación.
           </p>
         </div>
       )}
 
-      {/* Grid principal: Ficha DiPerú + Enganche WordNet */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Columna 1: Evidencia lexicográfica DiPerú */}
-        <div className="bg-marino-900/50 border border-marino-600/35 rounded-lg p-6 space-y-5">
-          <div className="flex items-center gap-2 border-b border-marino-600/30 pb-3">
-            <BookOpen className="w-4 h-4 text-acento" />
-            <h2 className="font-display text-lg text-niebla">Evidencia DiPerú (UCE)</h2>
-          </div>
+      {/* Cockpit Principal: 2 columnas optimizadas sin scroll */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+        {/* ═══ COLUMNA IZQUIERDA (5 cols): Evidencia DiPerú + Decisión inmediata ═══ */}
+        <div className="xl:col-span-5 space-y-4">
+          {/* Evidencia DiPerú */}
+          <div className="bg-marino-900/50 border border-marino-600/35 rounded-lg p-4 space-y-3.5">
+            <div className="flex items-center justify-between border-b border-marino-600/30 pb-2.5">
+              <div className="flex items-center gap-2">
+                <BookOpen className="w-4 h-4 text-acento" />
+                <h2 className="font-display text-base text-niebla">Evidencia DiPerú (UCE)</h2>
+              </div>
+              <span className="text-[10px] uppercase tracking-wider text-niebla/45">
+                {peruanismo.glosa_origen === "glosa_referida" ? "Remisión" : "Glosa propia"}
+              </span>
+            </div>
 
-          <div>
-            <p className="text-[10px] uppercase tracking-widest text-niebla/45 mb-1.5">
-              Definición (
-              {peruanismo.glosa_origen === "glosa_referida"
-                ? "Referida por remisión"
-                : "Glosa propia"}
-              )
-            </p>
-            <p className="text-base text-niebla leading-relaxed">{peruanismo.glosa}</p>
-          </div>
+            <p className="text-[15px] text-niebla leading-relaxed">{peruanismo.glosa}</p>
 
-          {peruanismo.ejemplo && (
-            <div>
-              <p className="text-[10px] uppercase tracking-widest text-niebla/45 mb-1.5">
-                Ejemplo de uso
-              </p>
-              <p className="text-sm text-niebla/80 italic border-l-2 border-acento/60 pl-3.5 py-0.5">
+            {peruanismo.ejemplo && (
+              <p className="text-xs text-niebla/75 italic border-l-2 border-acento/60 pl-3 py-0.5">
                 «{peruanismo.ejemplo}»
               </p>
-            </div>
-          )}
-
-          {peruanismo.marcas &&
-            Object.values(peruanismo.marcas).some((v) => Array.isArray(v) && v.length > 0) && (
-              <div>
-                <p className="text-[10px] uppercase tracking-widest text-niebla/45 mb-2">
-                  Marcas lexicográficas
-                </p>
-                <div className="flex flex-wrap gap-2">
-                  {Object.entries(peruanismo.marcas)
-                    .filter(([, v]) => Array.isArray(v) && v.length > 0)
-                    .map(([cat, list]) =>
-                      list.map((m, idx) => (
-                        <span
-                          key={`${cat}-${idx}`}
-                          title={m.expansion || undefined}
-                          className="text-xs bg-marino-800 border border-marino-600/50 text-niebla/80 px-2.5 py-1 rounded-md"
-                        >
-                          <strong className="capitalize text-acento/85 font-medium">{cat}:</strong>{" "}
-                          {m.abrev}
-                          {m.expansion ? (
-                            <span className="text-niebla/45"> ({m.expansion})</span>
-                          ) : null}
-                        </span>
-                      ))
-                    )}
-                </div>
-              </div>
             )}
 
-          {relaciones?.genero_proximo && (
-            <div className="text-xs text-niebla/65 bg-marino-800/60 border border-marino-600/40 rounded-md px-3.5 py-2.5">
-              <span className="text-acento font-medium">Género próximo detectado:</span>{" "}
-              <span className="font-mono text-niebla">{relaciones.genero_proximo}</span>
-            </div>
-          )}
-
-          {evidenciaCriba && evidenciaCriba.offset_homografo && (
-            <div className="bg-red-950/25 border border-red-500/25 rounded-md p-3.5 space-y-1">
-              <p className="text-[11px] uppercase tracking-wider text-red-300 font-medium">
-                Evidencia de criba (Homógrafo MCR · cos{" "}
-                {evidenciaCriba.sim_homografo != null
-                  ? evidenciaCriba.sim_homografo.toFixed(3)
-                  : "—"}
-                )
-              </p>
-              <p className="text-xs text-niebla/80">
-                <strong>{evidenciaCriba.sinonimos_homografo}</strong>{" "}
-                <span className="font-mono text-niebla/45">({evidenciaCriba.offset_homografo})</span>
-              </p>
-              {evidenciaCriba.glosa_es_homografo && (
-                <p className="text-xs text-niebla/55">{evidenciaCriba.glosa_es_homografo}</p>
+            <div className="flex flex-wrap items-center gap-2">
+              {relaciones?.genero_proximo && (
+                <span className="text-[11px] bg-marino-800 border border-acento/30 text-niebla/80 px-2.5 py-0.5 rounded-md">
+                  <strong className="text-acento">Género próximo:</strong>{" "}
+                  <span className="font-mono">{relaciones.genero_proximo}</span>
+                </span>
               )}
+
+              {peruanismo.marcas &&
+                Object.entries(peruanismo.marcas)
+                  .filter(([, v]) => Array.isArray(v) && v.length > 0)
+                  .flatMap(([cat, list]) =>
+                    list.map((m, idx) => (
+                      <span
+                        key={`${cat}-${idx}`}
+                        title={m.expansion || undefined}
+                        className="text-[11px] bg-marino-800 border border-marino-600/50 text-niebla/75 px-2 py-0.5 rounded-md"
+                      >
+                        <strong className="capitalize text-acento/80">{cat}:</strong> {m.abrev}
+                      </span>
+                    ))
+                  )}
             </div>
-          )}
+
+            {/* Evidencia de criba (Homógrafo MCR) con selección en 1 clic */}
+            {evidenciaCriba && evidenciaCriba.offset_homografo && (
+              <div className="bg-red-950/25 border border-red-500/30 rounded-md p-3 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-[10px] uppercase tracking-wider text-red-300 font-semibold">
+                    Homógrafo MCR · cos{" "}
+                    {evidenciaCriba.sim_homografo != null
+                      ? evidenciaCriba.sim_homografo.toFixed(3)
+                      : "—"}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleSeleccionarHomografo}
+                    className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded bg-sky-500/15 border border-sky-400/40 text-sky-300 hover:bg-sky-500/30 transition-colors"
+                    title="Usa este synset y marca el peruanismo como ya cubierto en WordNet"
+                  >
+                    <CheckCircle2 className="w-3 h-3" />
+                    Es este sentido (Ya cubierto)
+                  </button>
+                </div>
+                <p className="text-xs text-niebla/90">
+                  <strong>{evidenciaCriba.sinonimos_homografo}</strong>{" "}
+                  <span className="font-mono text-niebla/45">({evidenciaCriba.offset_homografo})</span>
+                </p>
+                {evidenciaCriba.glosa_es_homografo && (
+                  <p className="text-xs text-niebla/60 leading-snug">
+                    {evidenciaCriba.glosa_es_homografo}
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Panel de Decisión Curatorial — SIEMPRE visible sin scroll */}
+          <div className="bg-marino-900/70 border border-acento/35 rounded-lg p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <h2 className="font-display text-base text-acento">Decisión Lexicográfica</h2>
+              <span className="text-[11px] text-niebla/45">Atajo: Ctrl + Enter = Aceptar</span>
+            </div>
+
+            <textarea
+              value={notas}
+              onChange={(e) => setNotas(e.target.value)}
+              placeholder="Notas u observaciones (obligatorio para observar o rechazar)…"
+              rows={2}
+              className="w-full bg-marino-800 border border-marino-600/50 rounded-md p-2.5 text-sm text-niebla placeholder:text-niebla/35 focus:border-acento focus:outline-none resize-none"
+            />
+
+            <div className="grid grid-cols-3 gap-2.5">
+              <button
+                disabled={saving}
+                onClick={() => handleDecision("aceptar")}
+                className="inline-flex items-center justify-center gap-1.5 py-2.5 rounded-md bg-emerald-600/25 hover:bg-emerald-600/40 text-emerald-200 border border-emerald-500/45 text-xs sm:text-sm font-semibold transition-colors disabled:opacity-40"
+              >
+                <Check className="w-4 h-4" />
+                Aceptar
+              </button>
+
+              <button
+                disabled={saving || !notas.trim()}
+                onClick={() => handleDecision("observar")}
+                title={!notas.trim() ? "Escribe una nota para observar" : ""}
+                className="inline-flex items-center justify-center gap-1.5 py-2.5 rounded-md bg-amber-500/15 hover:bg-amber-500/30 text-amber-200 border border-amber-500/35 text-xs sm:text-sm font-medium transition-colors disabled:opacity-35 disabled:cursor-not-allowed"
+              >
+                <AlertTriangle className="w-4 h-4" />
+                Observar
+              </button>
+
+              <button
+                disabled={saving || !notas.trim()}
+                onClick={() => handleDecision("rechazar")}
+                title={!notas.trim() ? "Escribe un motivo para rechazar" : ""}
+                className="inline-flex items-center justify-center gap-1.5 py-2.5 rounded-md bg-red-500/15 hover:bg-red-500/30 text-red-200 border border-red-500/35 text-xs sm:text-sm font-medium transition-colors disabled:opacity-35 disabled:cursor-not-allowed"
+              >
+                <X className="w-4 h-4" />
+                Rechazar
+              </button>
+            </div>
+          </div>
         </div>
 
-        {/* Columna 2: Propuesta de Enganche MCR editable */}
-        <div className="bg-marino-900/50 border border-marino-600/35 rounded-lg p-6 space-y-5">
-          <div className="flex items-center justify-between border-b border-marino-600/30 pb-3">
+        {/* ═══ COLUMNA DERECHA (7 cols): Enganche MCR + Top-5 completos / Grafo ═══ */}
+        <div className="xl:col-span-7 bg-marino-900/50 border border-marino-600/35 rounded-lg p-4 space-y-4">
+          {/* Header derecho con switch Candidatos / Grafo + Buscador */}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-marino-600/30 pb-2.5">
             <div className="flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-acento" />
-              <h2 className="font-display text-lg text-niebla">Enganche en WordNet (MCR)</h2>
+              <h2 className="font-display text-base text-niebla">Enganche en WordNet (MCR)</h2>
             </div>
-            <button
-              onClick={() => setIsSearchOpen((v) => !v)}
-              className="inline-flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-md border border-marino-600/50 text-niebla/75 hover:text-acento hover:border-acento/40 transition-colors"
-            >
-              <Search className="w-3.5 h-3.5" />
-              {isSearchOpen ? "Cerrar buscador" : "Buscar otro synset"}
-            </button>
+
+            <div className="flex items-center gap-2">
+              <div className="inline-flex bg-marino-800 p-0.5 rounded-md border border-marino-600/40">
+                <button
+                  type="button"
+                  onClick={() => setRightTab("candidatos")}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs transition-colors ${
+                    rightTab === "candidatos"
+                      ? "bg-acento text-marino-900 font-semibold"
+                      : "text-niebla/65 hover:text-niebla"
+                  }`}
+                >
+                  <ListChecks className="w-3.5 h-3.5" />
+                  Candidatos ({candidatosTop.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRightTab("grafo")}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs transition-colors ${
+                    rightTab === "grafo"
+                      ? "bg-acento text-marino-900 font-semibold"
+                      : "text-niebla/65 hover:text-niebla"
+                  }`}
+                >
+                  <GitBranch className="w-3.5 h-3.5" />
+                  Grafo
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setRightTab("candidatos");
+                  setIsSearchOpen((v) => !v);
+                }}
+                className={`inline-flex items-center gap-1.5 text-xs px-2.5 py-1.5 rounded-md border transition-colors ${
+                  isSearchOpen
+                    ? "bg-acento/15 border-acento/50 text-acento"
+                    : "border-marino-600/50 text-niebla/75 hover:text-acento hover:border-acento/40"
+                }`}
+              >
+                <Search className="w-3.5 h-3.5" />
+                {isSearchOpen ? "Cerrar" : "Buscar MCR"}
+              </button>
+            </div>
           </div>
 
-          <div>
-            <p className="text-[10px] uppercase tracking-widest text-niebla/45 mb-2">
-              Tipo de relación propuesta
-            </p>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-              {RELACION_OPCIONES.map((op) => {
-                const active = tipoRelacion === op.id;
-                return (
-                  <button
-                    key={op.id}
-                    type="button"
-                    onClick={() => setTipoRelacion(op.id)}
-                    title={op.desc}
-                    className={`text-left p-2.5 rounded-md border text-xs transition-all ${
-                      active
-                        ? "bg-acento/15 border-acento text-acento font-medium"
-                        : "bg-marino-800/60 border-marino-600/40 text-niebla/65 hover:text-niebla"
-                    }`}
-                  >
-                    {op.label}
-                  </button>
-                );
-              })}
-            </div>
+          {/* Selector de Tipo de Relación */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            {RELACION_OPCIONES.map((op) => {
+              const active = tipoRelacion === op.id;
+              return (
+                <button
+                  key={op.id}
+                  type="button"
+                  onClick={() => setTipoRelacion(op.id)}
+                  title={op.desc}
+                  className={`text-left px-3 py-2 rounded-md border text-xs transition-all ${
+                    active
+                      ? "bg-acento/15 border-acento text-acento font-semibold"
+                      : "bg-marino-800/60 border-marino-600/40 text-niebla/65 hover:text-niebla"
+                  }`}
+                >
+                  {op.label}
+                </button>
+              );
+            })}
           </div>
 
-          {isSearchOpen && (
-            <div className="bg-marino-800 border border-acento/35 rounded-lg p-3.5 space-y-2 relative">
-              <label className="block text-[10px] uppercase tracking-wider text-acento">
-                Buscar synset manual en MCR (filtrado por POS: {peruanismo.pos})
-              </label>
-              <input
-                type="text"
-                value={searchTerm}
-                onChange={handleSearchChange}
-                placeholder="Escribe sinónimo o definición (mín. 2 letras)…"
-                className="w-full bg-marino-900 border border-marino-600/60 rounded-md px-3 py-2 text-sm text-niebla focus:border-acento focus:outline-none"
-                autoFocus
-              />
-              {isSearching && <p className="text-xs text-niebla/50">Buscando synsets…</p>}
-              {searchResults.length > 0 && (
-                <div className="max-h-52 overflow-y-auto divide-y divide-marino-600/30 border border-marino-600/40 rounded-md bg-marino-900">
-                  {searchResults.map((res) => (
-                    <button
-                      key={res.offset}
-                      type="button"
-                      onClick={() => {
-                        setSelectedSynset(res);
-                        setIsSearchOpen(false);
-                        setSearchTerm("");
-                        setSearchResults([]);
-                      }}
-                      className="w-full text-left p-2.5 hover:bg-marino-700/60 transition-colors"
-                    >
-                      <div className="flex justify-between gap-2 text-xs">
-                        <span className="font-semibold text-acento-claro">{res.sinonimos}</span>
-                        <span className="font-mono text-niebla/45 flex-shrink-0">{res.offset}</span>
-                      </div>
-                      <p className="text-[11px] text-niebla/60 mt-0.5 line-clamp-1">
-                        {res.glosa_es || res.glosa_en || "Sin glosa"}
-                      </p>
-                    </button>
-                  ))}
+          {rightTab === "candidatos" ? (
+            <div className="space-y-3">
+              {/* Buscador manual inline */}
+              {isSearchOpen && (
+                <div className="bg-marino-800 border border-acento/40 rounded-lg p-3 space-y-2">
+                  <input
+                    type="text"
+                    value={searchTerm}
+                    onChange={handleSearchChange}
+                    placeholder={`Buscar sinónimo o glosa en MCR (POS: ${peruanismo.pos})…`}
+                    className="w-full bg-marino-900 border border-marino-600/60 rounded-md px-3 py-1.5 text-sm text-niebla focus:border-acento focus:outline-none"
+                    autoFocus
+                  />
+                  {isSearching && <p className="text-xs text-niebla/50">Buscando synsets…</p>}
+                  {searchResults.length > 0 && (
+                    <div className="max-h-48 overflow-y-auto divide-y divide-marino-600/30 border border-marino-600/40 rounded-md bg-marino-900">
+                      {searchResults.map((res) => (
+                        <button
+                          key={res.offset}
+                          type="button"
+                          onClick={() => {
+                            setSelectedSynset(res);
+                            setIsSearchOpen(false);
+                            setSearchTerm("");
+                            setSearchResults([]);
+                          }}
+                          className="w-full text-left px-3 py-2 hover:bg-marino-700/60 transition-colors"
+                        >
+                          <div className="flex justify-between gap-2 text-xs">
+                            <span className="font-semibold text-acento-claro">{res.sinonimos}</span>
+                            <span className="font-mono text-niebla/45 flex-shrink-0">{res.offset}</span>
+                          </div>
+                          <p className="text-[11px] text-niebla/60 truncate">
+                            {res.glosa_es || res.glosa_en || "Sin glosa"}
+                          </p>
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
-            </div>
-          )}
 
-          {selectedSynset ? (
-            <div className="bg-marino-800/80 border border-acento/30 rounded-lg p-4 space-y-2.5">
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <p className="text-[10px] uppercase tracking-widest text-acento/80">
-                    Synset objetivo seleccionado
-                  </p>
-                  <p className="text-base font-medium text-niebla mt-0.5">
-                    {selectedSynset.sinonimos}
+              {/* Synset objetivo activo */}
+              {selectedSynset ? (
+                <div className="bg-marino-800/85 border border-acento/40 rounded-lg px-4 py-3 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="text-[10px] uppercase tracking-widest text-acento font-semibold flex-shrink-0">
+                        Seleccionado:
+                      </span>
+                      <span className="text-sm font-semibold text-niebla truncate">
+                        {selectedSynset.sinonimos}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2 flex-shrink-0">
+                      {(selectedSynset.similitud != null || selectedSynset.score_coseno != null) && (
+                        <span className="text-[11px] font-mono text-acento">
+                          {((selectedSynset.similitud ?? selectedSynset.score_coseno) * 100).toFixed(1)}%
+                        </span>
+                      )}
+                      <span className="text-[11px] font-mono text-niebla/60 bg-marino-900 px-2 py-0.5 rounded border border-marino-600/40">
+                        {selectedSynset.offset}
+                      </span>
+                    </div>
+                  </div>
+                  <p className="text-xs text-niebla/75 leading-snug">
+                    {selectedSynset.glosa_es || selectedSynset.glosa_en || "Sin definición disponible."}
                   </p>
                 </div>
-                <span className="text-xs font-mono text-niebla/60 bg-marino-900 px-2 py-1 rounded border border-marino-600/40 flex-shrink-0">
-                  {selectedSynset.offset}
-                </span>
-              </div>
-              <p className="text-xs text-niebla/75 leading-relaxed">
-                {selectedSynset.glosa_es || selectedSynset.glosa_en || "Sin definición disponible."}
-              </p>
-              {(selectedSynset.similitud != null || selectedSynset.score_coseno != null) && (
-                <p className="text-[11px] font-mono text-acento/90">
-                  Similitud coseno:{" "}
-                  {((selectedSynset.similitud ?? selectedSynset.score_coseno) * 100).toFixed(1)}%
-                </p>
+              ) : (
+                <div className="p-3 rounded-lg border border-marino-600/30 bg-marino-800/40 text-xs text-niebla/50">
+                  Sin synset asignado aún. Usa el buscador MCR.
+                </div>
+              )}
+
+              {/* TODOS los candidatos Top-5 visibles sin scroll */}
+              {candidatosTop.length > 0 && (
+                <div className="space-y-1.5">
+                  <p className="text-[10px] uppercase tracking-widest text-niebla/45">
+                    Top-{candidatosTop.length} Candidatos sugeridos (clic para elegir)
+                  </p>
+                  <div className="space-y-1.5">
+                    {candidatosTop.map((cand, idx) => {
+                      const isSelected = selectedSynset?.offset === cand.offset;
+                      return (
+                        <button
+                          key={cand.offset}
+                          type="button"
+                          onClick={() => setSelectedSynset(cand)}
+                          className={`w-full text-left px-3 py-2 rounded-md border text-xs transition-colors flex items-start justify-between gap-3 ${
+                            isSelected
+                              ? "bg-acento/15 border-acento text-niebla"
+                              : "bg-marino-800/40 border-marino-600/30 text-niebla/75 hover:bg-marino-700/40 hover:border-marino-500"
+                          }`}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-2">
+                              <span className="text-[10px] font-mono text-niebla/45">#{idx + 1}</span>
+                              <span className="font-semibold text-niebla truncate">{cand.sinonimos}</span>
+                              <span className="text-[10px] font-mono text-niebla/40 flex-shrink-0">
+                                {cand.offset}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-niebla/60 mt-0.5 line-clamp-1">
+                              {cand.glosa_es || cand.glosa_en || "Sin glosa"}
+                            </p>
+                          </div>
+                          <span className="font-mono text-xs text-acento font-medium flex-shrink-0">
+                            {(cand.score_coseno * 100).toFixed(1)}%
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
               )}
             </div>
           ) : (
-            <div className="p-4 rounded-lg border border-marino-600/30 bg-marino-800/40 text-xs text-niebla/50">
-              Sin synset asignado aún. Usa el buscador manual o ejecuta el enganche Fase 3 desde Analista.
-            </div>
-          )}
-
-          {candidatosTop.length > 1 && (
-            <div>
-              <p className="text-[10px] uppercase tracking-widest text-niebla/45 mb-2">
-                Candidatos alternativos (Top-{candidatosTop.length} Fase 3)
-              </p>
-              <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
-                {candidatosTop.map((cand) => {
-                  const isSelected = selectedSynset?.offset === cand.offset;
-                  return (
-                    <button
-                      key={cand.offset}
-                      type="button"
-                      onClick={() => setSelectedSynset(cand)}
-                      className={`w-full text-left px-3 py-2 rounded-md border text-xs transition-colors flex items-center justify-between gap-3 ${
-                        isSelected
-                          ? "bg-acento/10 border-acento/50 text-niebla"
-                          : "bg-marino-800/40 border-marino-600/30 text-niebla/70 hover:bg-marino-700/40"
-                      }`}
-                    >
-                      <div className="min-w-0">
-                        <p className="font-medium truncate">{cand.sinonimos}</p>
-                        <p className="text-[11px] text-niebla/45 truncate">
-                          {cand.glosa_es || cand.glosa_en || cand.offset}
-                        </p>
-                      </div>
-                      <span className="font-mono text-[11px] text-acento/85 flex-shrink-0">
-                        {(cand.score_coseno * 100).toFixed(1)}%
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+            <NetworkViewer uceData={liveUceForGraph} />
           )}
         </div>
       </div>
 
-      {/* Grafo Semántico Interactivo */}
-      <div className="bg-marino-900/50 border border-marino-600/35 rounded-lg p-6 space-y-4">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <GitBranch className="w-4 h-4 text-acento" />
-            <h2 className="font-display text-lg text-niebla">
-              Previsualización del Grafo Semántico
-            </h2>
-          </div>
-          <span className="text-[11px] text-niebla/45">
-            Se actualiza en vivo al cambiar synset o relación
-          </span>
-        </div>
-        <NetworkViewer uceData={liveUceForGraph} />
-      </div>
-
-      {/* Panel de Decisión Curatorial */}
-      <div className="bg-marino-900/60 border border-marino-600/40 rounded-lg p-6 space-y-4">
-        <div className="flex items-center justify-between">
-          <h2 className="font-display text-lg text-niebla">Decisión Lexicográfica</h2>
-          <span className="text-xs text-niebla/45 font-mono">
-            Tiempo a registrar: {formatearCronometro(elapsedSec)} ({Math.max(1, elapsedSec)} s)
-          </span>
-        </div>
-
-        <textarea
-          value={notas}
-          onChange={(e) => setNotas(e.target.value)}
-          placeholder="Justificación, observaciones lingüísticas o motivo de corrección (obligatorio para observar o rechazar)…"
-          rows={3}
-          className="w-full bg-marino-800 border border-marino-600/50 rounded-md p-3 text-sm text-niebla placeholder:text-niebla/35 focus:border-acento focus:outline-none resize-none"
-        />
-
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <button
-            disabled={saving}
-            onClick={() => handleDecision("aceptar")}
-            className="inline-flex items-center justify-center gap-2 py-3 rounded-md bg-emerald-600/20 hover:bg-emerald-600/35 text-emerald-300 border border-emerald-500/40 text-sm font-medium transition-colors disabled:opacity-40"
-          >
-            <Check className="w-4 h-4" />
-            Aceptar propuesta
-          </button>
-
-          <button
-            disabled={saving || !notas.trim()}
-            onClick={() => handleDecision("observar")}
-            title={!notas.trim() ? "Escribe una nota para observar" : ""}
-            className="inline-flex items-center justify-center gap-2 py-3 rounded-md bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/35 text-sm font-medium transition-colors disabled:opacity-35 disabled:cursor-not-allowed"
-          >
-            <AlertTriangle className="w-4 h-4" />
-            Observar
-          </button>
-
-          <button
-            disabled={saving || !notas.trim()}
-            onClick={() => handleDecision("rechazar")}
-            title={!notas.trim() ? "Escribe un motivo para rechazar" : ""}
-            className="inline-flex items-center justify-center gap-2 py-3 rounded-md bg-red-500/15 hover:bg-red-500/25 text-red-300 border border-red-500/35 text-sm font-medium transition-colors disabled:opacity-35 disabled:cursor-not-allowed"
-          >
-            <X className="w-4 h-4" />
-            Rechazar
-          </button>
-        </div>
-      </div>
-
-      {/* Historial de Auditoría de esta UCE */}
+      {/* Historial de Auditoría (solo si existe) */}
       {historial_auditoria?.length > 0 && (
-        <div className="bg-marino-900/40 border border-marino-600/30 rounded-lg p-6 space-y-3">
+        <div className="bg-marino-900/40 border border-marino-600/30 rounded-lg px-5 py-4 space-y-2">
           <div className="flex items-center gap-2">
             <History className="w-4 h-4 text-acento/80" />
-            <h2 className="font-display text-base text-niebla">
+            <h2 className="font-display text-sm text-niebla">
               Historial de decisiones ({historial_auditoria.length})
             </h2>
           </div>
           <div className="divide-y divide-marino-600/20">
             {historial_auditoria.map((h) => (
-              <div key={h.id} className="py-3 text-xs space-y-1">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="uppercase font-semibold text-acento">{h.decision}</span>
-                    <span className="text-niebla/70">· {h.lexicografo_id || "Curador"}</span>
-                    {h.tiempo_curaduria_seg != null && (
-                      <span className="text-niebla/55 font-mono">
-                        · {h.tiempo_curaduria_seg}s
-                      </span>
-                    )}
-                    {h.tipo_relacion && (
-                      <span className="text-niebla/60 font-mono">· {h.tipo_relacion}</span>
-                    )}
-                    {h.offset_final && (
-                      <span className="text-niebla/50 font-mono">
-                        ·{" "}
-                        {h.offset_sugerido && h.offset_sugerido !== h.offset_final
-                          ? `${h.offset_sugerido} → ${h.offset_final}`
-                          : h.offset_final}
-                      </span>
-                    )}
-                  </div>
-                  <span className="text-niebla/40">
-                    {h.creado_en ? new Date(h.creado_en).toLocaleString("es-PE") : "—"}
-                  </span>
+              <div key={h.id} className="py-2 text-xs flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="uppercase font-semibold text-acento">{h.decision}</span>
+                  <span className="text-niebla/70">· {h.lexicografo_id || "Curador"}</span>
+                  {h.tiempo_curaduria_seg != null && (
+                    <span className="text-niebla/55 font-mono">· {h.tiempo_curaduria_seg}s</span>
+                  )}
+                  {h.tipo_relacion && (
+                    <span className="text-niebla/60 font-mono">· {h.tipo_relacion}</span>
+                  )}
+                  {h.offset_final && (
+                    <span className="text-niebla/50 font-mono">· {h.offset_final}</span>
+                  )}
+                  {h.notas && <span className="text-niebla/70">— {h.notas}</span>}
                 </div>
-                {h.notas && <p className="text-niebla/70">{h.notas}</p>}
+                <span className="text-niebla/40">
+                  {h.creado_en ? new Date(h.creado_en).toLocaleString("es-PE") : "—"}
+                </span>
               </div>
             ))}
           </div>

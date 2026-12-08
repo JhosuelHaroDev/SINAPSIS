@@ -243,7 +243,7 @@ export function PostTestPanel({ metricas }) {
             )}
           </div>
 
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="bg-marino-900/70 rounded-md p-3 border border-marino-600/25">
               <p className="text-[10px] uppercase tracking-wider text-niebla/45">Método Manual</p>
               <p className="font-display text-xl text-red-300/90 mt-0.5">
@@ -271,16 +271,6 @@ export function PostTestPanel({ metricas }) {
               </p>
               <p className="text-[11px] text-niebla/45">
                 Auto {tmep.tiempo_auto_prom_seg}s · HITL {tmep.tiempo_curaduria_prom_seg}s
-              </p>
-            </div>
-
-            <div className="bg-marino-900/70 rounded-md p-3 border border-marino-600/25">
-              <p className="text-[10px] uppercase tracking-wider text-niebla/45">Muestra Medida</p>
-              <p className="font-display text-xl text-emerald-300 mt-0.5">
-                {tmep.uces_medidas.toLocaleString("es-PE")}
-              </p>
-              <p className="text-[11px] text-niebla/45">
-                {tmep.lemas_medidos.toLocaleString("es-PE")} lemas distintos
               </p>
             </div>
           </div>
