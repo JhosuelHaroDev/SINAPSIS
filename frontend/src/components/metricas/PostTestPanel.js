@@ -8,12 +8,14 @@ import {
   Info,
   Clock,
   Users,
+  FileDown,
 } from "lucide-react";
 import {
   getExportCspUrl,
   getExportPrsUrl,
   getExportTmepUrl,
   getExportReporteUrl,
+  getExportPdfUrl,
 } from "@/services/api";
 
 export function PostTestPanel({ metricas }) {
@@ -79,6 +81,33 @@ export function PostTestPanel({ metricas }) {
             <FileText className="w-3.5 h-3.5" />
             Reporte (.md)
           </a>
+        </div>
+      </div>
+
+      {/* Barra de Fichas Oficiales en PDF (Pre-Test y Post-Test) */}
+      <div className="flex flex-wrap items-center justify-between gap-2 bg-marino-800/50 border border-marino-600/35 rounded-lg px-4 py-2.5">
+        <span className="text-[11px] uppercase tracking-wider text-niebla/60 font-medium">
+          Fichas de Registro (PDF):
+        </span>
+        <div className="flex flex-wrap gap-2">
+          {[
+            { id: "csp-pre", label: "01-A · CSP Pre" },
+            { id: "csp-post", label: "01-B · CSP Post" },
+            { id: "prs-pre", label: "02-A · PRS Pre" },
+            { id: "prs-post", label: "02-B · PRS Post" },
+            { id: "tmep", label: "03 · TMEP" },
+          ].map((f) => (
+            <a
+              key={f.id}
+              href={getExportPdfUrl(f.id)}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-marino-900/80 border border-acento/35 text-niebla/85 hover:bg-acento hover:text-marino-900 text-[11px] font-medium transition-colors"
+            >
+              <FileDown className="w-3 h-3" />
+              {f.label}
+            </a>
+          ))}
         </div>
       </div>
 

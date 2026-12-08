@@ -103,6 +103,10 @@ export function getExportReporteUrl() {
   return new URL("/api/metricas/exportar/reporte", API_URL).toString();
 }
 
+export function getExportPdfUrl(ficha) {
+  return new URL(`/api/metricas/exportar/pdf/${ficha}`, API_URL).toString();
+}
+
 // ── Ingeniero de Datos ───────────────────────────────────────────────────────
 export function fetchIngenieroConfig() {
   return fetchJSON("/api/ingeniero/config");
