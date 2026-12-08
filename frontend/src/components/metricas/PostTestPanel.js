@@ -272,7 +272,7 @@ export function PostTestPanel({ metricas }) {
             )}
           </div>
 
-          <div className="grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="bg-marino-900/70 rounded-md p-3 border border-marino-600/25">
               <p className="text-[10px] uppercase tracking-wider text-niebla/45">Método Manual</p>
               <p className="font-display text-xl text-red-300/90 mt-0.5">

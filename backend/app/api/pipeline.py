@@ -491,7 +491,7 @@ _FICHAS_VALIDAS = {"csp-pre", "csp-post", "prs-pre", "prs-post", "tmep"}
 
 @router.get("/metricas/exportar/pdf/{ficha}")
 def exportar_ficha_pdf(ficha: str, db=Depends(get_db)):
-    """Descarga las Fichas Oficiales UNAC en PDF (Pre-Test y Post-Test) con caché."""
+    """Descarga las Fichas de Registro en PDF (Pre-Test y Post-Test) con caché."""
     if ficha not in _FICHAS_VALIDAS:
         raise HTTPException(status_code=400, detail=f"Ficha inválida. Usa: {sorted(_FICHAS_VALIDAS)}")
 
