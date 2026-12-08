@@ -20,7 +20,7 @@ import csv
 import io
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import StreamingResponse
 from sqlalchemy import func
 
@@ -482,4 +482,37 @@ def exportar_ficha_tmep(db=Depends(get_db)):
         iter([contenido]),
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": "attachment; filename=ficha_3_tmep_post_test.csv"},
+    )
+
+
+_PDF_CACHE: dict[str, tuple[tuple, bytes, str]] = {}
+_FICHAS_VALIDAS = {"csp-pre", "csp-post", "prs-pre", "prs-post", "tmep"}
+
+
+@router.get("/metricas/exportar/pdf/{ficha}")
+def exportar_ficha_pdf(ficha: str, db=Depends(get_db)):
+    """Descarga las Fichas Oficiales UNAC en PDF (Pre-Test y Post-Test) con caché."""
+    if ficha not in _FICHAS_VALIDAS:
+        raise HTTPException(status_code=400, detail=f"Ficha inválida. Usa: {sorted(_FICHAS_VALIDAS)}")
+
+    firma = (
+        db.query(func.count(UnidadConocimientoExplicito.id_uce)).scalar() or 0,
+        db.query(func.count(UnidadConocimientoExplicito.id_uce))
+        .filter(UnidadConocimientoExplicito.estado_revision == "aceptado")
+        .scalar() or 0,
+        db.query(func.count(AuditoriaValidacion.id)).scalar() or 0,
+    )
+
+    cached = _PDF_CACHE.get(ficha)
+    if cached and cached[0] == firma:
+        pdf_bytes, filename = cached[1], cached[2]
+    else:
+        from scripts.generar_fichas_pdf import generar_ficha_pdf_bytes
+        pdf_bytes, filename = generar_ficha_pdf_bytes(ficha, db)
+        _PDF_CACHE[ficha] = (firma, pdf_bytes, filename)
+
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f"attachment; filename={filename}"},
     )
