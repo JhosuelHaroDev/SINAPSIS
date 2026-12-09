@@ -7,7 +7,7 @@ Genera 5 PDFs completos y auditables con formato académico UNAC - FIIS - EPIS:
   2. Ficha_01B_CSP_PostTest.pdf  (10,069 UCEs)
   3. Ficha_02A_PRS_PreTest.pdf   (474 UCEs presentes en Pre-Test)
   4. Ficha_02B_PRS_PostTest.pdf  (9,386 UCEs presentes en Post-Test)
-  5. Ficha_03_TMEP_PostTest.pdf  (45 UCEs / 38 lemas cronometrados HITL)
+  5. Ficha_03_TMEP_PostTest.pdf  (UCEs y lemas cronometrados HITL)
 
 Uso desde la carpeta backend/:
   # Opción A: leer directamente desde tu PostgreSQL local (sin mover CSVs)
@@ -55,7 +55,7 @@ LIGHT_BG = colors.HexColor("#EEF4FA")
 SUCCESS_BG = colors.HexColor("#ECFDF5")
 SUCCESS_BORDER = colors.HexColor("#10B981")
 
-FILAS_POR_PAGINA = 38
+FILAS_POR_PAGINA = 44
 
 TIPO_LABEL = {
     "tipo_2_lexico": "Tipo 2 (Léxico)",
@@ -514,36 +514,43 @@ def generar_ficha_csp(filas_csp: list, modo: str, fecha: str, st: dict, destino=
     doc.build(story, canvasmaker=_make_canvas_cls(etiqueta_ficha))
     print(f"   ✓ Generado {nombre_pdf} ({n_total:,} filas | CSP = {csp_pct:.2f}%)")
 
-
 def generar_ficha_prs(filas_prs: list, modo: str, fecha: str, st: dict, destino=None):
-    """modo: 'pre' o 'post'. Lista las acepciones cubiertas en ese momento y reporta PRS presentes y PRS censal."""
+    """
+    modo: 'pre' o 'post'.
+    Lista la totalidad censal (10,069 UCEs) con estructura idéntica en Pre-Test y Post-Test
+    (0 relaciones en las acepciones ausentes), garantizando simetría exacta para contraste pareado.
+    """
     es_pre = modo == "pre"
     nombre_pdf = "Ficha_02A_PRS_PreTest.pdf" if es_pre else "Ficha_02B_PRS_PostTest.pdf"
     etiqueta_ficha = "Ficha de Registro N.° 02-A (Pre-Test)" if es_pre else "Ficha de Registro N.° 02-B (Post-Test)"
 
     n_censal = len(filas_prs)
-    if es_pre:
-        activas = [r for r in filas_prs if r["ESTADO_NODO"] == "Ya presente"]
-        col_rel = "REL_PRE_TEST"
-    else:
-        activas = [
-            r for r in filas_prs
-            if r["ESTADO_NODO"] in ("Ya presente", "Integrada (Nueva)", "Integrada (T1)")
-        ]
-        col_rel = "REL_POST_TEST"
+    col_rel = "REL_PRE_TEST" if es_pre else "REL_POST_TEST"
 
-    m_presentes = len(activas)
-    suma_rel = sum(int(r[col_rel]) for r in activas)
-    prs_pres = suma_rel / m_presentes if m_presentes else 0.0
-    prs_censal = suma_rel / n_censal if n_censal else 0.0
-
+    m_presentes = 0
+    suma_rel = 0
     acum_rel = 0
     tabla_rows = []
-    for idx, r in enumerate(activas, 1):
+
+    for idx, r in enumerate(filas_prs, 1):
         rel_val = int(r[col_rel])
+        es_pres = (r["ESTADO_NODO"] == "Ya presente") if es_pre else (
+            r["ESTADO_NODO"] in ("Ya presente", "Integrada (Nueva)", "Integrada (T1)")
+        )
+        if es_pres:
+            m_presentes += 1
+
+        suma_rel += rel_val
         acum_rel += rel_val
-        contrib_pres = rel_val / m_presentes if m_presentes else 0.0
-        mec = "Existente MCR" if es_pre else REL_LABEL.get(r["RELACION"], r["RELACION"])
+        contrib_censal = rel_val / n_censal if n_censal else 0.0
+
+        if es_pre:
+            mec = "Existente MCR" if es_pres else "Ausente"
+            off_txt = _trunc(r["OFFSET_MCR"], 18) if es_pres else "—"
+        else:
+            mec = REL_LABEL.get(r["RELACION"], r["RELACION"]) if es_pres else "Ausente"
+            off_txt = _trunc(r["OFFSET_MCR"], 18) if es_pres else "—"
+
         tabla_rows.append([
             str(idx),
             r["ID_ACEPCION"],
@@ -551,11 +558,14 @@ def generar_ficha_prs(filas_prs: list, modo: str, fecha: str, st: dict, destino=
             str(r["NUM_ACEP"]),
             _trunc(r["POS"], 5),
             mec,
-            _trunc(r["OFFSET_MCR"], 18),
+            off_txt,
             f"{rel_val:,}",
             f"{acum_rel:,}",
-            f"{contrib_pres:.4f}",
+            f"{contrib_censal:.4f}",
         ])
+
+    prs_pres = suma_rel / m_presentes if m_presentes else 0.0
+    prs_censal = suma_rel / n_censal if n_censal else 0.0
 
     doc = SimpleDocTemplate(
         destino if destino is not None else str(OUT_DIR / nombre_pdf),
@@ -577,6 +587,7 @@ def generar_ficha_prs(filas_prs: list, modo: str, fecha: str, st: dict, destino=
         fecha=fecha,
         metadatos_extra=[
             ("Momento de Medición", "Medición Basal O1 (Pre-Test)" if es_pre else "Medición Final O2 (Post-Test tras curaduría HITL)"),
+            ("Simetría Censal", f"Registro completo de las {n_censal:,} acepciones (UCE) en Pre-Test y Post-Test para contraste pareado"),
             ("Referencia MCR 3.0", "11.53 relaciones únicas por synset (685,848 relaciones únicas / 118,972 synsets)"),
         ],
         matriz_def=[
@@ -589,13 +600,14 @@ def generar_ficha_prs(filas_prs: list, modo: str, fecha: str, st: dict, destino=
         formula_txt="PRS_censal = Σ |R(a_i)| / N     |     PRS_presentes = Σ |R(a_i)| / M",
         terminos_formula=[
             ("Término: Σ |R(a_i)|", f"Sumatoria total de relaciones semánticas conectadas a las acepciones evaluadas ({suma_rel:,} relaciones)."),
-            ("Término: N (Censal)", f"Total censal de acepciones del corpus DiPerú (N = {n_censal:,}; las ausentes aportan 0 relaciones)."),
+            ("Término: N (Censal)", f"Total censal de acepciones del corpus DiPerú (N = {n_censal:,}; las {n_censal - m_presentes:,} ausentes registran 0)."),
             ("Término: M (Presentes)", f"Número de acepciones peruanas presentes en WordNet en esta medición (M = {m_presentes:,})."),
         ],
         resumen_destacado=(
             f"<b>RESULTADO CONSOLIDADO {'PRE-TEST (O1)' if es_pre else 'POST-TEST (O2)'}:</b> "
-            f"Total acumulado = <b>{suma_rel:,} relaciones semánticas</b> distribuidas en <b>{m_presentes:,} acepciones presentes</b>. "
-            f"<b>PRS Censal = {prs_censal:.2f}</b> rel./acepción (sobre N = {n_censal:,}) · "
+            f"Total acumulado = <b>{suma_rel:,} relaciones semánticas</b> sobre <b>{n_censal:,} acepciones evaluadas</b> "
+            f"(<b>{m_presentes:,}</b> presentes y <b>{n_censal - m_presentes:,}</b> ausentes con 0 relaciones). "
+            f"<b>PRS Censal = {prs_censal:.2f}</b> rel./acepción · "
             f"<b>PRS sobre Presentes = {prs_pres:.2f}</b> rel./acepción (Referencia MCR 3.0: 11.53)."
         ),
     )
@@ -603,7 +615,7 @@ def generar_ficha_prs(filas_prs: list, modo: str, fecha: str, st: dict, destino=
     _agregar_tablas_paginadas(
         story,
         st,
-        titulo_tabla=f"4. REGISTRO DE RELACIONES POR ACEPCIÓN PRESENTE — {'PRE-TEST (O1)' if es_pre else 'POST-TEST (O2)'}",
+        titulo_tabla=f"4. REGISTRO CENSAL COMPLETO DE RELACIONES POR ACEPCIÓN — {'PRE-TEST (O1)' if es_pre else 'POST-TEST (O2)'}",
         headers=["Ítem", "ID Acep.", "Lema", "#", "POS", "Mecanismo", "Offset MCR", "Rel.", "Acum.", "Contrib."],
         filas_datos=tabla_rows,
         col_widths=[34, 54, 92, 20, 26, 70, 87, 34, 48, 58],
@@ -613,15 +625,14 @@ def generar_ficha_prs(filas_prs: list, modo: str, fecha: str, st: dict, destino=
             f"PRS Censal = {prs_censal:.2f} (N={n_censal:,}) | PRS Presentes = {prs_pres:.2f} (M={m_presentes:,})"
         ),
         nota_auditoria=(
-            f"<b>Nota de auditoría:</b> Se listan estrictamente las {m_presentes:,} acepciones con presencia en WordNet en el momento "
-            f"{'Pre-Test (O1)' if es_pre else 'Post-Test (O2)'}; las {n_censal - m_presentes:,} acepciones ausentes aportan 0 relaciones al "
-            f"cómputo del PRS censal ({suma_rel:,} / {n_censal:,} = {prs_censal:.2f})."
+            f"<b>Nota de auditoría:</b> El listado registra la totalidad simétrica de las {n_censal:,} acepciones (UCE) para contraste pareado "
+            f"Pre-Test vs. Post-Test. Las {n_censal - m_presentes:,} acepciones sin cobertura en este momento figuran con 0 relaciones; "
+            f"la contribución unitaria corresponde a Rel. / {n_censal:,}."
         ),
     )
 
     doc.build(story, canvasmaker=_make_canvas_cls(etiqueta_ficha))
-    print(f"   ✓ Generado {nombre_pdf} ({m_presentes:,} filas | PRS censal = {prs_censal:.2f} | PRS pres. = {prs_pres:.2f})")
-
+    print(f"   ✓ Generado {nombre_pdf} ({n_censal:,} filas | PRS censal = {prs_censal:.2f} | PRS pres. = {prs_pres:.2f})")
 
 def generar_ficha_tmep(filas_tmep: list, fecha: str, st: dict, destino=None):
     nombre_pdf = "Ficha_03_TMEP_PostTest.pdf"
