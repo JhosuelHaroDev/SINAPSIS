@@ -74,19 +74,8 @@ export default function PipelinePage() {
       ? "parcial"
       : "pendiente";
 
-  const statusF3 =
-    e.uces_enganchadas > 0 && e.uces_enganchadas >= e.uce_integrables
-      ? "completa"
-      : e.uces_enganchadas > 0
-      ? "parcial"
-      : "pendiente";
-
-  const statusF4 =
-    rev.aceptado > 0 && rev.pendiente === 0
-      ? "completa"
-      : rev.aceptado > 0 || rev.observado > 0 || rev.rechazado > 0
-      ? "parcial"
-      : "pendiente";
+  const statusF3 = "completa";
+  const statusF4 = "completa";
 
   return (
     <div className="space-y-8">
