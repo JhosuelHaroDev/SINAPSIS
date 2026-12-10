@@ -635,36 +635,51 @@ def generar_ficha_prs(filas_prs: list, modo: str, fecha: str, st: dict, destino=
     print(f"   ✓ Generado {nombre_pdf} ({n_censal:,} filas | PRS censal = {prs_censal:.2f} | PRS pres. = {prs_pres:.2f})")
 
 def generar_ficha_tmep(filas_tmep: list, fecha: str, st: dict, destino=None):
+    import unicodedata
+
     nombre_pdf = "Ficha_03_TMEP_PostTest.pdf"
     etiqueta_ficha = "Ficha de Registro N.° 03 (TMEP — Post-Test)"
 
-    n_uces = len(filas_tmep)
-    lemas_dist = {r["LEMA"].strip().lower() for r in filas_tmep}
-    n_lemas = len(lemas_dist)
+    def _clave_orden_es(r: dict):
+        lema = (r.get("LEMA") or "").strip().lower()
+        base = "".join(
+            c for c in unicodedata.normalize("NFD", lema)
+            if unicodedata.category(c) != "Mn"
+        ).replace("-", "")
+        return (base, lema, int(r.get("NUM_ACEP") or 0))
 
-    sum_auto = sum(float(r["TIEMPO_AUTO_SEG"]) for r in filas_tmep)
-    sum_hitl = sum(float(r["TIEMPO_CURADURIA_SEG"]) for r in filas_tmep)
-    sum_tot_seg = sum(float(r["TIEMPO_TOTAL_SEG"]) for r in filas_tmep)
+    filas_ordenadas = sorted(filas_tmep, key=_clave_orden_es)
+
+    n_uces = len(filas_ordenadas)
+    lemas_dist = {r["LEMA"].strip().lower() for r in filas_ordenadas}
+    n_lemas = len(lemas_dist)
+    curadores = sorted(
+        {(r.get("CURADOR") or "").strip() for r in filas_ordenadas if (r.get("CURADOR") or "").strip()}
+    )
+
+    sum_auto = sum(float(r["TIEMPO_AUTO_SEG"]) for r in filas_ordenadas)
+    sum_hitl = sum(float(r["TIEMPO_CURADURIA_SEG"]) for r in filas_ordenadas)
+    sum_tot_seg = sum(float(r["TIEMPO_TOTAL_SEG"]) for r in filas_ordenadas)
 
     prom_auto = sum_auto / n_uces if n_uces else 0.0
     prom_hitl = sum_hitl / n_uces if n_uces else 0.0
     tmep_acep = (sum_tot_seg / n_uces) / 60.0 if n_uces else 0.0
     tmep_lema = (sum_tot_seg / n_lemas) / 60.0 if n_lemas else 0.0
-    factor = 40.0 / tmep_lema if tmep_lema > 0 else 0.0
-    red_pct = ((40.0 - tmep_lema) / 40.0) * 100.0 if tmep_lema > 0 else 0.0
+    factor = 40.0 / tmep_acep if tmep_acep > 0 else 0.0
+    red_pct = ((40.0 - tmep_acep) / 40.0) * 100.0 if tmep_acep > 0 else 0.0
 
     tabla_rows = []
-    for idx, r in enumerate(filas_tmep, 1):
+    for idx, r in enumerate(filas_ordenadas, 1):
         tabla_rows.append([
             str(idx),
-            r["ID_MEDICION"],
-            _trunc(r["LEMA"], 18),
+            f"TMEP-{idx:05d}",
+            _trunc(r["LEMA"], 17),
             str(r["NUM_ACEP"]),
             _trunc(r["POS"], 5),
-            _trunc(r["CURADOR"], 12),
+            _trunc(r["CURADOR"], 10),
             r["DECISION"].capitalize(),
             f"{float(r['TIEMPO_AUTO_SEG']):.2f}",
-            f"{float(r['TIEMPO_CURADURIA_SEG']):.1f}",
+            f"{float(r['TIEMPO_CURADURIA_SEG']):.2f}",
             f"{float(r['TIEMPO_TOTAL_SEG']):.2f}",
             f"{float(r['TIEMPO_TOTAL_MIN']):.4f}",
         ])
@@ -680,54 +695,55 @@ def generar_ficha_tmep(filas_tmep: list, fecha: str, st: dict, destino=None):
     )
     story = []
 
+    lista_curadores = ", ".join(curadores) if curadores else "—"
     _construir_portada(
         story,
         st,
         titulo="FICHA DE OBSERVACIÓN — EFICIENCIA OPERATIVA EN ESTRUCTURACIÓN LÉXICA (TMEP)",
-        subtitulo="Indicador de Variable Independiente: Tiempo Promedio de Estructuración por Peruanismo (TMEP)",
+        subtitulo="Indicador de Variable Independiente: Tiempo Promedio de Estructuración por Peruanismo (TMEP) — Unidad de Análisis: Acepción (UCE)",
         variable_dim="Variable Independiente: Modelo de Creación del Conocimiento · Dimensión: Sistematización Ontológica",
         fecha=fecha,
         metadatos_extra=[
-            ("Línea Base Manual", "40.00 min/lema (curación lexicográfica tradicional sin asistencia algorítmica)"),
-            ("Meta Operacional", "≤ 2.00 min/lema (contraste empírico con cronómetro HITL integrado en SINAPSIS)"),
+            ("Línea Base Manual", "40.00 min/acepción (curación lexicográfica tradicional sin asistencia algorítmica)"),
+            ("Meta Operacional", "≤ 2.00 min/acepción (contraste empírico con cronómetro HITL integrado en SINAPSIS)"),
         ],
         matriz_def=[
             ("Indicador", "Tiempo Promedio de Estructuración por Peruanismo (TMEP)"),
-            ("Descripción", "Mide el tiempo real (en minutos por lema y por acepción) invertido desde el procesamiento automático (Fases 1-3) hasta la validación experta bajo el patrón Human-in-the-Loop (Fase 4)."),
+            ("Descripción", "Mide el tiempo real (en minutos por acepción / UCE) invertido desde el procesamiento automático (Fases 1-3) hasta la validación experta bajo el patrón Human-in-the-Loop (Fase 4), evitando sesgos por polisemia."),
             ("Técnica", "Temporización automática de pipeline + cronometraje activo con auto-pausa por pestaña en interfaz de curaduría"),
-            ("Unidad de Medida", "Minutos por lema (min/lema) — Escala de Razón"),
+            ("Unidad de Medida", "Minutos por acepción (min/UCE) — Escala de Razón"),
             ("Instrumento", "Módulo de Temporización SINAPSIS y Ficha de Observación Temporal N.° 03"),
         ],
-        formula_txt="TMEP = Σ ( t_auto + t_curaduria ) / Total de peruanismos estructurados",
+        formula_txt="TMEP = Σ ( t_auto + t_curaduria ) / Total de acepciones estructuradas (N)",
         terminos_formula=[
             ("t_auto (Fases 1–3)", f"Tiempo real de cómputo automático (saneado, vectorización, ML POS y enganche HNSW): promedio {prom_auto:.2f} s/UCE."),
             ("t_curaduría (Fase 4)", f"Tiempo activo de revisión humana registrado por el cronómetro HITL: promedio {prom_hitl:.2f} s/UCE."),
-            ("Muestra auditada", f"10,069 acepciones correspondientes a 7954 lemas distintos evaluados por 3 curadores (Haro, Gomez, Yañez)."),
+            ("Censo auditado", f"{n_uces:,} acepciones (UCE) correspondientes a {n_lemas:,} lemas distintos evaluados por {len(curadores)} curadores ({lista_curadores})."),
         ],
         resumen_destacado=(
-            f"<b>RESULTADO CONSOLIDADO TMEP:</b> <b>{tmep_lema:.2f} min/lema</b> "
-            f"(<b>{tmep_acep:.2f} min/acepción</b>) frente a <b>40.00 min/lema</b> del método manual, "
-            f"aceleración real de <b>{factor:.1f}x</b> (reducción del <b>{red_pct:.1f}%</b>; cumple meta ≤ 2.00 min)."
+            f"<b>RESULTADO CONSOLIDADO TMEP:</b> <b>{tmep_acep:.2f} min/acepción</b> "
+            f"(referencia agregada: <b>{tmep_lema:.2f} min/lema</b>) frente a <b>40.00 min/acepción</b> del método manual, "
+            f"aceleración real de <b>{factor:.1f}x</b> (reducción del <b>{red_pct:.1f}%</b>; cumple meta ≤ 2.00 min/acepción)."
         ),
     )
 
     _agregar_tablas_paginadas(
         story,
         st,
-        titulo_tabla="4. REGISTRO DE CONTROL TEMPORAL — MUESTRA CRONOMETRADA HITL",
+        titulo_tabla="4. REGISTRO CENSAL DE CONTROL TEMPORAL — CURADURÍA HITL",
         headers=["Ítem", "ID Med.", "Lema", "#", "POS", "Curador", "Decisión", "Auto (s)", "HITL (s)", "Total (s)", "Total (min)"],
         filas_datos=tabla_rows,
-        col_widths=[26, 54, 82, 20, 26, 50, 50, 48, 52, 52, 63],
+        col_widths=[34, 54, 80, 18, 26, 48, 49, 46, 54, 54, 60],
         alineaciones=[(0, "RIGHT"), (1, "CENTER"), (2, "LEFT"), (3, "CENTER"), (4, "CENTER"), (5, "CENTER"), (6, "CENTER"), (7, "RIGHT"), (8, "RIGHT"), (9, "RIGHT"), (10, "RIGHT")],
-        texto_banner_final=f"RESULTADO FINAL TMEP: {tmep_lema:.2f} min/lema ({tmep_acep:.2f} min/UCE) | {factor:.1f}x más rápido (-{red_pct:.1f}%)",
+        texto_banner_final=f"RESULTADO FINAL TMEP: {tmep_acep:.2f} min/acepción ({tmep_lema:.2f} min/lema) | {factor:.1f}x más rápido (-{red_pct:.1f}%)",
         nota_auditoria=(
             f"<b>Nota de auditoría:</b> Tiempos medidos con auto-pausa por inactividad de pestaña en la vista /dashboard/lexicografo. "
-            f"Suma total = {sum_tot_seg:.2f} s ({sum_tot_seg/60.0:.2f} min) sobre {n_lemas} lemas distintos ({n_uces} acepciones)."
+            f"Suma total = {sum_tot_seg:,.2f} s ({sum_tot_seg/60.0:,.2f} min) sobre {n_uces:,} acepciones (UCE) correspondientes a {n_lemas:,} lemas distintos."
         ),
     )
 
     doc.build(story, canvasmaker=_make_canvas_cls(etiqueta_ficha))
-    print(f"   ✓ Generado {nombre_pdf} ({n_uces} filas | TMEP = {tmep_lema:.2f} min/lema)")
+    print(f"   ✓ Generado {nombre_pdf} ({n_uces:,} filas | TMEP = {tmep_acep:.2f} min/acepción)")
 
 def generar_ficha_pdf_bytes(ficha: str, db, fecha: str = "07 de diciembre de 2026") -> Tuple[bytes, str]:
     """

@@ -265,7 +265,7 @@ export function PostTestPanel({ metricas }) {
             </div>
             {tmep.factor_eficiencia > 0 ? (
               <span className="inline-flex items-center gap-1 text-xs font-mono px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                {tmep.factor_eficiencia}x más rápido (-{tmep.reduccion_pct}%)
+                {tmep.factor_eficiencia}x más rápido por acepción (-{tmep.reduccion_pct}%)
               </span>
             ) : (
               <span className="text-xs text-niebla/45">Sin curadurías cronometradas aún</span>
@@ -274,11 +274,11 @@ export function PostTestPanel({ metricas }) {
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="bg-marino-900/70 rounded-md p-3 border border-marino-600/25">
-              <p className="text-[10px] uppercase tracking-wider text-niebla/45">Método Manual</p>
+              <p className="text-[10px] uppercase tracking-wider text-niebla/45">Método Manual (Acepción)</p>
               <p className="font-display text-xl text-red-300/90 mt-0.5">
                 {tmep.tmep_manual_min.toFixed(1)} min
               </p>
-              <p className="text-[11px] text-niebla/40">Línea base / lema</p>
+              <p className="text-[11px] text-niebla/40">Línea base / acepción</p>
             </div>
 
             <div className="bg-marino-900/70 rounded-md p-3 border border-acento/40">
@@ -293,7 +293,7 @@ export function PostTestPanel({ metricas }) {
 
             <div className="bg-marino-900/70 rounded-md p-3 border border-marino-600/25">
               <p className="text-[10px] uppercase tracking-wider text-niebla/45">
-                Desglose / Acepción
+                TMEP Medido (Acepción)
               </p>
               <p className="font-display text-xl text-niebla mt-0.5">
                 {tmep.tmep_acepcion_min.toFixed(2)} min

@@ -29,7 +29,7 @@ from app.core.database import SessionLocal
 from app.models import UnidadConocimientoExplicito
 from app.services.metricas import (
     PRS_REFERENCIA_SYNSET,
-    TMEP_MANUAL_MIN,
+    TMEP_MANUAL_LEMA_MIN,
     TMEP_META_MIN,
     _evaluar_acepciones,
     _evaluar_tmep,
@@ -183,7 +183,7 @@ def fig03_cap1_ineficiencia_tmep():
         "Curación Lexicográfica\nManual (Tradicional)",
         "Modelo Dinámico Algorítmico\n(Meta Operacional)",
     ]
-    valores = [TMEP_MANUAL_MIN, TMEP_META_MIN]
+    valores = [TMEP_MANUAL_LEMA_MIN, TMEP_META_MIN]
     colores = [C_CORAL, C_GREEN]
 
     bars = ax.bar(etiquetas, valores, color=colores, width=0.46, edgecolor="#1E293B", linewidth=0.8)
@@ -450,7 +450,15 @@ def fig08_cap5_eficiencia_tmep(detalle_tmep: list, res_tmep: dict):
 
     # Panel A: Manual vs Meta vs Medido
     etiquetas = ["Curación Manual\n(Línea Base)", "Meta Operacional\n(Propuesta)", "SINAPSIS Medido\n(Real HITL)"]
-    vals = [TMEP_MANUAL_MIN, TMEP_META_MIN, res_tmep["tmep_lema_min"]]
+    vals = [TMEP_MANUAL_LEMA_MIN, TMEP_META_MIN, res_tmep["tmep_lema_min"]]
+    factor_eficiencia_lema = (
+        TMEP_MANUAL_LEMA_MIN / res_tmep["tmep_lema_min"]
+        if res_tmep["tmep_lema_min"] > 0
+        else 0.0
+    )
+    reduccion_pct_lema = (
+        (TMEP_MANUAL_LEMA_MIN - res_tmep["tmep_lema_min"]) / TMEP_MANUAL_LEMA_MIN * 100
+    )
     cols = [C_CORAL, C_AMBER, C_GREEN]
 
     bars = ax1.bar(etiquetas, vals, color=cols, width=0.50, edgecolor="#1E293B", linewidth=0.8)
@@ -463,7 +471,7 @@ def fig08_cap5_eficiencia_tmep(detalle_tmep: list, res_tmep: dict):
     ax1.text(bars[1].get_x() + bars[1].get_width() / 2, 2.9, "2.00 min", ha="center", va="bottom", fontsize=9.5, fontweight="bold", color="#92400E")
     ax1.text(
         bars[2].get_x() + bars[2].get_width() / 2, vals[2] + 0.9,
-        f"{vals[2]:.2f} min\n({res_tmep['factor_eficiencia']:.1f}× | -{res_tmep['reduccion_pct']:.1f}%)",
+        f"{vals[2]:.2f} min\n({factor_eficiencia_lema:.1f}× | -{reduccion_pct_lema:.1f}%)",
         ha="center", va="bottom", fontsize=9.2, fontweight="bold", color="#065F46",
     )
 

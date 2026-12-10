@@ -18,7 +18,11 @@ import numpy as np
 from scipy import stats
 
 from app.core.database import SessionLocal
-from app.services.metricas import _evaluar_acepciones, _evaluar_tmep, TMEP_MANUAL_MIN
+from app.services.metricas import (
+    _evaluar_acepciones,
+    _evaluar_tmep,
+    TMEP_MANUAL_LEMA_MIN,
+)
 
 ALFA = 0.05
 SALIDA = Path(__file__).resolve().parent.parent.parent / "artifacts" / "reportes" / "analisis_estadistico_cap5.md"
@@ -75,7 +79,7 @@ def _prueba_pareada(pre: np.ndarray, post: np.ndarray):
 def main():
     with SessionLocal() as db:
         detalle, res = _evaluar_acepciones(db)
-        detalle_tmep, res_tmep = _evaluar_tmep(db)
+        detalle_tmep, _ = _evaluar_tmep(db)
 
     n = len(detalle)
     csp = res["csp"]
@@ -101,11 +105,11 @@ def main():
     if len(tiempos_lema) >= 3 and not np.all(tiempos_lema == tiempos_lema[0]):
         sw_t, sw_tp = stats.shapiro(tiempos_lema[:5000])
         if sw_tp > ALFA:
-            t_stat, t_p = stats.ttest_1samp(tiempos_lema, popmean=TMEP_MANUAL_MIN)
+            t_stat, t_p = stats.ttest_1samp(tiempos_lema, popmean=TMEP_MANUAL_LEMA_MIN)
             t_p_uni = float(t_p / 2) if t_stat < 0 else 1.0
             prueba_t = "T de Student (1 muestra < 40 min)"
         else:
-            t_stat, t_p_uni = stats.wilcoxon(tiempos_lema - TMEP_MANUAL_MIN, alternative="less")
+            t_stat, t_p_uni = stats.wilcoxon(tiempos_lema - TMEP_MANUAL_LEMA_MIN, alternative="less")
             prueba_t = "Wilcoxon (1 muestra < 40 min)"
         eval_tmep = {
             "n_lemas": len(tiempos_lema),
@@ -151,10 +155,18 @@ def main():
         lineas.append(f"- ⚠️ {eval_tmep['error']}")
     else:
         veredicto = "SE RECHAZA H0 (reducción significativa)" if eval_tmep["significativo"] else "No significativa aún"
+        factor_eficiencia_lema = (
+            TMEP_MANUAL_LEMA_MIN / eval_tmep["media_min"]
+            if eval_tmep["media_min"] > 0
+            else 0.0
+        )
+        reduccion_pct_lema = (
+            (TMEP_MANUAL_LEMA_MIN - eval_tmep["media_min"]) / TMEP_MANUAL_LEMA_MIN * 100
+        )
         lineas.extend([
             f"- **Lemas cronometrados:** {eval_tmep['n_lemas']:,}",
-            f"- **TMEP promedio:** {eval_tmep['media_min']:.2f} min/lema (mediana: {eval_tmep['mediana_min']:.2f} min) vs. {TMEP_MANUAL_MIN:.1f} min manual",
-            f"- **Factor de eficiencia:** {res_tmep['factor_eficiencia']}x (-{res_tmep['reduccion_pct']}%)",
+            f"- **TMEP promedio:** {eval_tmep['media_min']:.2f} min/lema (mediana: {eval_tmep['mediana_min']:.2f} min) vs. {TMEP_MANUAL_LEMA_MIN:.1f} min manual",
+            f"- **Factor de eficiencia:** {factor_eficiencia_lema:.1f}x (-{reduccion_pct_lema:.1f}%)",
             f"- **Prueba aplicada:** {eval_tmep['prueba']} → estadístico = {eval_tmep['estadistico']:.4f}, p = {eval_tmep['p_valor']:.6e} → **{veredicto}**",
         ])
 

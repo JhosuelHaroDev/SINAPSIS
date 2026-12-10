@@ -2,11 +2,12 @@ r"""
 SINAPSIS — Generador de Matriz Maestra de Indicadores en Excel (Portafolio Digital)
 Ubicación: backend/scripts/generar_excel_portafolio.py
 
-Genera `backend/artifacts/reportes/Matriz_Indicadores_SINAPSIS.xlsx` con 4 hojas:
-  1. Resumen_Estadistico : Cuadro comparativo Pre vs. Post + fórmulas vivas + pruebas scipy.stats + gráfico
+Genera `backend/artifacts/reportes/Matriz_Indicadores_SINAPSIS.xlsx` con 4 hojas
+simétricas sobre la misma unidad de análisis censal (N = 10,069 acepciones / UCE):
+  1. Resumen_Estadistico : Cuadro comparativo Pre vs. Post + fórmulas vivas + scipy.stats + gráfico
   2. 01_CSP_Pareado      : 10,069 acepciones (CONTEO_PRE_TEST | CONTEO_POST_TEST | DELTA)
   3. 02_PRS_Pareado      : 10,069 acepciones (REL_PRE_TEST | REL_POST_TEST | VARIACION)
-  4. 03_TMEP_Medido      : 45 acepciones cronometradas + consolidado por 38 lemas vs. 40.0 min manual
+  4. 03_TMEP_Acepciones  : 10,069 acepciones cronometradas HITL vs. 40.00 min/acepción manual
 
 Uso desde backend/:
   ..\venv\Scripts\pip.exe install openpyxl
@@ -83,12 +84,44 @@ def main():
 
     with SessionLocal() as db:
         detalle, res = _evaluar_acepciones(db)
-        detalle_tmep, res_tmep = _evaluar_tmep(db)
+        detalle_tmep, _ = _evaluar_tmep(db)
 
     n = len(detalle)
     csp = res["csp"]
 
-    # Pruebas inferenciales exactas (scipy.stats)
+    # Indexar mediciones TMEP por UUID exacto de UCE para mantener simetría 1:1
+    tmep_por_uce = {t["id_uce"]: t for t in detalle_tmep}
+    filas_tmep_uce = []
+    sin_medicion = 0
+
+    for d in detalle:
+        t = tmep_por_uce.get(d["id_uce"])
+        if t is None:
+            sin_medicion += 1
+            continue
+        auto_seg = round(float(t["tiempo_auto_seg"]), 2)
+        hitl_seg = round(float(t["tiempo_curaduria_seg"]), 2)
+        tot_seg = round(auto_seg + hitl_seg, 2)
+        tot_min = tot_seg / 60.0
+        filas_tmep_uce.append({
+            "id_registro": d["id_registro"],
+            "lema": d["lema"],
+            "numero_acepcion": d["numero_acepcion"],
+            "pos_mcr": d["pos_mcr"],
+            "tipo_peruanismo": d["tipo_peruanismo"],
+            "offset_final": d["offset_final"],
+            "auto_seg": auto_seg,
+            "hitl_seg": hitl_seg,
+            "tot_seg": tot_seg,
+            "tot_min": tot_min,
+        })
+
+    if sin_medicion:
+        print(f" ⚠ Advertencia: {sin_medicion:,} UCEs sin medición TMEP en auditoria_validacion.")
+
+    n_tmep = len(filas_tmep_uce)
+
+    # Pruebas inferenciales exactas (scipy.stats) sobre unidad homogénea: acepción (UCE)
     p1 = csp["pre_presentes"] / n
     p2 = csp["post_presentes"] / n
     p_pool = (csp["pre_presentes"] + csp["post_presentes"]) / (2 * n)
@@ -97,20 +130,20 @@ def main():
     rel_pre = np.array([d["rel_pre"] for d in detalle], dtype=float)
     rel_post = np.array([d["rel_post"] for d in detalle], dtype=float)
     diff_rel = rel_post - rel_pre
-    sw_w, sw_p = stats.shapiro(diff_rel[:5000])
-    w_prs, p_prs = stats.wilcoxon(rel_post, rel_pre, alternative="greater")
+    sw_prs_w, sw_prs_p = stats.shapiro(diff_rel[:5000])
+    w_prs, _ = stats.wilcoxon(rel_post, rel_pre, alternative="greater")
 
-    por_lema = {}
-    for d in detalle_tmep:
-        k = d["lema"].strip().lower()
-        por_lema.setdefault(k, {"lema": d["lema"], "uces": 0, "auto": 0.0, "hitl": 0.0, "tot_min": 0.0})
-        por_lema[k]["uces"] += 1
-        por_lema[k]["auto"] += d["tiempo_auto_seg"]
-        por_lema[k]["hitl"] += d["tiempo_curaduria_seg"]
-        por_lema[k]["tot_min"] += d["tiempo_total_min"]
-    lemas_tmep = list(por_lema.values())
-    arr_lema = np.array([x["tot_min"] for x in lemas_tmep], dtype=float)
-    w_tmep, p_tmep = stats.wilcoxon(arr_lema - TMEP_MANUAL_MIN, alternative="less")
+    arr_tmep_acep = np.array([x["tot_min"] for x in filas_tmep_uce], dtype=float)
+    sw_tmep_w, sw_tmep_p = stats.shapiro(arr_tmep_acep[:5000])
+    w_tmep, _ = stats.wilcoxon(arr_tmep_acep - TMEP_MANUAL_MIN, alternative="less")
+
+    tmep_acep_mean = float(arr_tmep_acep.mean()) if n_tmep else 0.0
+    factor_tmep = TMEP_MANUAL_MIN / tmep_acep_mean if tmep_acep_mean > 0 else 0.0
+    red_tmep_pct = (
+        ((TMEP_MANUAL_MIN - tmep_acep_mean) / TMEP_MANUAL_MIN) * 100.0
+        if tmep_acep_mean > 0
+        else 0.0
+    )
 
     wb = openpyxl.Workbook()
     wb.remove(wb.active)
@@ -125,12 +158,21 @@ def main():
 
     _estilo_cabecera(
         ws0, 4,
-        ["Hipótesis / Dimensión", "Indicador", "Pre-Test (O1)", "Post-Test (O2)", "Variación (Δ)", "Prueba Aplicada", "Estadístico", "Decisión (α = 0.05)"],
-        [28, 28, 15, 15, 16, 26, 16, 28],
+        [
+            "Hipótesis / Dimensión",
+            "Indicador",
+            "Pre-Test (O1)",
+            "Post-Test (O2)",
+            "Variación (Δ)",
+            "Prueba Aplicada",
+            "Estadístico",
+            "Decisión (α = 0.05)",
+        ],
+        [28, 30, 15, 15, 16, 28, 16, 28],
     )
 
-    last_data = 4 + n  # fila final en hojas 01 y 02 (datos empiezan en fila 5)
-    last_lema = 4 + len(lemas_tmep)
+    last_data = 4 + n      # fila final en hojas 01 y 02 (datos empiezan en fila 5)
+    last_tmep = 4 + n_tmep # fila final en hoja 03 (datos empiezan en fila 5)
 
     filas_res = [
         (
@@ -168,9 +210,9 @@ def main():
         ),
         (
             "VI · Sistematización Ontológica",
-            "TMEP (min / lema)",
+            "TMEP (min / acepción)",
             TMEP_MANUAL_MIN,
-            f"=AVERAGE('03_TMEP_Lemas'!F5:F{last_lema})",
+            f"=AVERAGE('03_TMEP_Acepciones'!J5:J{last_tmep})",
             "=D8-C8",
             "Wilcoxon 1 muestra (< 40m)",
             round(float(w_tmep), 4),
@@ -186,25 +228,38 @@ def main():
         for c_i in range(1, 9):
             cell = ws0.cell(row=r, column=c_i, value=fr[c_i - 1])
             cell.border = B_CELL
-            cell.font = Font(name="Calibri", size=9.5, bold=(c_i in (1, 4, 8)), color=OK_FG if c_i == 8 else "0F172A")
-            cell.fill = PatternFill("solid", fgColor=OK_BG if c_i == 8 else (WHITE if idx_r % 2 == 0 else ZEBRA))
-            cell.alignment = Alignment(horizontal="center" if c_i in (3, 4, 5, 7, 8) else "left", vertical="center")
+            cell.font = Font(
+                name="Calibri",
+                size=9.5,
+                bold=(c_i in (1, 4, 8)),
+                color=OK_FG if c_i == 8 else "0F172A",
+            )
+            cell.fill = PatternFill(
+                "solid",
+                fgColor=OK_BG if c_i == 8 else (WHITE if idx_r % 2 == 0 else ZEBRA),
+            )
+            cell.alignment = Alignment(
+                horizontal="center" if c_i in (3, 4, 5, 7, 8) else "left",
+                vertical="center",
+            )
             if c_i in (3, 4, 5):
                 cell.number_format = num_fmt
 
-    # Nota de normalidad Shapiro-Wilk
+    # Nota de normalidad Shapiro-Wilk (PRS y TMEP) + aceleración operativa TMEP
     ws0.merge_cells("A10:H10")
     cn = ws0["A10"]
     cn.value = (
-        f"Prueba de normalidad Shapiro-Wilk sobre diferencias PRS (n=5,000): W = {sw_w:.4f}, p = {sw_p:.2e} (< 0.05, no normal -> Wilcoxon). "
-        f"Aceleración operativa TMEP: 40.00 / 1.27 = 31.5x (-96.8%)."
+        f"Normalidad Shapiro-Wilk (n=5,000) — PRS: W = {sw_prs_w:.4f} (p = {sw_prs_p:.2e}); "
+        f"TMEP: W = {sw_tmep_w:.4f} (p = {sw_tmep_p:.2e}) -> no normales (Wilcoxon). "
+        f"Aceleración operativa TMEP: {TMEP_MANUAL_MIN:.2f} / {tmep_acep_mean:.2f} = "
+        f"{factor_tmep:.1f}x (-{red_tmep_pct:.1f}%)."
     )
     cn.font = Font(name="Calibri", size=9, italic=True, color="334155")
     cn.fill = PatternFill("solid", fgColor=ACCENT)
-    cn.alignment = Alignment(horizontal="left", vertical="center")
-    ws0.row_dimensions[10].height = 22
+    cn.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+    ws0.row_dimensions[10].height = 28
 
-    # Gráfico comparativo CSP (Pre vs Post) y PRS (Pre vs Post)
+    # Gráfico comparativo Pre-Test vs. Post-Test
     ch1 = BarChart()
     ch1.type = "col"
     ch1.title = "Contraste Pre-Test vs. Post-Test — Indicadores Principales"
@@ -223,57 +278,95 @@ def main():
 
     # ── HOJA 2: CSP PAREADO (10,069 FILAS) ───────────────────────────────────
     ws1 = wb.create_sheet("01_CSP_Pareado")
-    _banner(ws1, 9, "FICHA N.° 01 — COBERTURA SEMÁNTICA DE PERUANISMOS (CSP PAREADO PRE vs. POST)", f"N = {n:,} acepciones (UCE) · Mismas unidades en Pre-Test y Post-Test")
+    _banner(
+        ws1, 9,
+        "FICHA N.° 01 — COBERTURA SEMÁNTICA DE PERUANISMOS (CSP PAREADO PRE vs. POST)",
+        f"N = {n:,} acepciones (UCE) · Mismas unidades en Pre-Test y Post-Test",
+    )
     _estilo_cabecera(
         ws1, 4,
-        ["ID_ACEPCION", "LEMA", "NUM_ACEP", "POS", "TIPO_PERUANISMO", "CONTEO_PRE_TEST", "CONTEO_POST_TEST", "DELTA_POST_PRE", "ESTADO_NODO"],
+        [
+            "ID_ACEPCION", "LEMA", "NUM_ACEP", "POS", "TIPO_PERUANISMO",
+            "CONTEO_PRE_TEST", "CONTEO_POST_TEST", "DELTA_POST_PRE", "ESTADO_NODO",
+        ],
         [14, 22, 10, 8, 18, 17, 18, 16, 20],
     )
     for i, d in enumerate(detalle, 5):
         ws1.append([
             d["id_registro"], d["lema"], d["numero_acepcion"], d["pos_mcr"],
-            d["tipo_peruanismo"], d["en_mcr_pre"], d["en_mcr_post"], f"=G{i}-F{i}", d["estado_nodo"],
+            d["tipo_peruanismo"], d["en_mcr_pre"], d["en_mcr_post"],
+            f"=G{i}-F{i}", d["estado_nodo"],
         ])
     ws1.freeze_panes = "A5"
     ws1.auto_filter.ref = f"A4:I{last_data}"
 
     # ── HOJA 3: PRS PAREADO (10,069 FILAS) ───────────────────────────────────
     ws2 = wb.create_sheet("02_PRS_Pareado")
-    _banner(ws2, 10, "FICHA N.° 02 — PROMEDIO DE RELACIONES SEMÁNTICAS (PRS PAREADO PRE vs. POST)", f"N = {n:,} acepciones (UCE) · Simetría exacta (0 en ausentes)")
+    _banner(
+        ws2, 10,
+        "FICHA N.° 02 — PROMEDIO DE RELACIONES SEMÁNTICAS (PRS PAREADO PRE vs. POST)",
+        f"N = {n:,} acepciones (UCE) · Simetría exacta (0 en ausentes)",
+    )
     _estilo_cabecera(
         ws2, 4,
-        ["ID_ACEPCION", "LEMA", "NUM_ACEP", "POS", "MECANISMO_POST", "OFFSET_MCR", "REL_PRE_TEST", "REL_POST_TEST", "VARIACION", "ESTADO_NODO"],
+        [
+            "ID_ACEPCION", "LEMA", "NUM_ACEP", "POS", "MECANISMO_POST",
+            "OFFSET_MCR", "REL_PRE_TEST", "REL_POST_TEST", "VARIACION", "ESTADO_NODO",
+        ],
         [14, 22, 10, 8, 18, 20, 14, 15, 13, 20],
     )
     for i, d in enumerate(detalle, 5):
         ws2.append([
             d["id_registro"], d["lema"], d["numero_acepcion"], d["pos_mcr"],
-            d["relacion"], d["offset_final"], d["rel_pre"], d["rel_post"], f"=H{i}-G{i}", d["estado_nodo"],
+            d["relacion"], d["offset_final"], d["rel_pre"], d["rel_post"],
+            f"=H{i}-G{i}", d["estado_nodo"],
         ])
     ws2.freeze_panes = "A5"
     ws2.auto_filter.ref = f"A4:J{last_data}"
 
-    # ── HOJA 4: TMEP PAREADO POR LEMA (38 LEMAS vs. 40 MIN MANUAL) ──────────
-    ws3 = wb.create_sheet("03_TMEP_Lemas")
-    _banner(ws3, 8, "FICHA N.° 03 — EFICIENCIA OPERATIVA TMEP POR LEMA (MANUAL vs. SINAPSIS)", f"Muestra auditada: {len(lemas_tmep)} lemas ({len(detalle_tmep)} acepciones) · Línea base manual = 40.00 min/lema")
+    # ── HOJA 4: TMEP POR ACEPCIÓN (10,069 FILAS vs. 40.00 MIN/ACEPCIÓN) ──────
+    ws3 = wb.create_sheet("03_TMEP_Acepciones")
+    _banner(
+        ws3, 12,
+        "FICHA N.° 03 — EFICIENCIA OPERATIVA TMEP POR ACEPCIÓN (MANUAL vs. SINAPSIS)",
+        f"N = {n_tmep:,} acepciones (UCE) · Línea base manual = {TMEP_MANUAL_MIN:.2f} min/acepción",
+    )
     _estilo_cabecera(
         ws3, 4,
-        ["ITEM", "LEMA", "NUM_UCES", "AUTO_SEG", "HITL_SEG", "TMEP_SINAPSIS_MIN", "MANUAL_REF_MIN", "AHORRO_MIN"],
-        [8, 22, 12, 14, 14, 20, 18, 16],
+        [
+            "ID_ACEPCION", "LEMA", "NUM_ACEP", "POS", "TIPO_PERUANISMO",
+            "OFFSET_MCR", "AUTO_SEG", "HITL_SEG", "TMEP_ACEPCION_SEG",
+            "TMEP_ACEPCION_MIN", "MANUAL_REF_MIN", "AHORRO_MIN",
+        ],
+        [14, 22, 10, 8, 18, 20, 12, 12, 18, 18, 16, 14],
     )
-    for idx_l, x in enumerate(lemas_tmep, 5):
+    for idx_t, x in enumerate(filas_tmep_uce, 5):
         ws3.append([
-            idx_l - 4, x["lema"], x["uces"], round(x["auto"], 2), round(x["hitl"], 1),
-            f"=(D{idx_l}+E{idx_l})/60", TMEP_MANUAL_MIN, f"=G{idx_l}-F{idx_l}",
+            x["id_registro"],
+            x["lema"],
+            x["numero_acepcion"],
+            x["pos_mcr"],
+            x["tipo_peruanismo"],
+            x["offset_final"],
+            x["auto_seg"],
+            x["hitl_seg"],
+            f"=G{idx_t}+H{idx_t}",
+            f"=I{idx_t}/60",
+            TMEP_MANUAL_MIN,
+            f"=K{idx_t}-J{idx_t}",
         ])
-        ws3.cell(row=idx_l, column=6).number_format = "0.00"
-        ws3.cell(row=idx_l, column=7).number_format = "0.00"
-        ws3.cell(row=idx_l, column=8).number_format = "0.00"
+        for col_num in (7, 8, 9, 10, 11, 12):
+            ws3.cell(row=idx_t, column=col_num).number_format = "0.00"
     ws3.freeze_panes = "A5"
-    ws3.auto_filter.ref = f"A4:H{last_lema}"
+    ws3.auto_filter.ref = f"A4:L{last_tmep}"
 
     wb.save(OUT_FILE)
-    print(f" ✅ Excel maestro generado en {time.perf_counter() - t0:.1f}s -> {OUT_FILE}")
+    print(
+        f" ✅ Excel maestro generado en {time.perf_counter() - t0:.1f}s -> {OUT_FILE}\n"
+        f"    CSP: {csp['csp_pre']:.2f}% -> {csp['csp_post']:.2f}% (Z={z_csp:.4f}) | "
+        f"PRS censal: {res['prs']['prs_pre_censal']:.2f} -> {res['prs']['prs_post_censal']:.2f} | "
+        f"TMEP: {tmep_acep_mean:.2f} min/UCE ({factor_tmep:.1f}x, -{red_tmep_pct:.1f}%, N={n_tmep:,})"
+    )
 
 
 if __name__ == "__main__":

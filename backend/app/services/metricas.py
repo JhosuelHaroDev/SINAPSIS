@@ -6,8 +6,8 @@ Ubicación: backend/app/services/metricas.py
 Calcula los tres indicadores oficiales de la matriz de operacionalización:
   - CSP  (Extensión Semántica): % de acepciones peruanas cubiertas en WordNet.
   - PRS  (Densidad Relacional): promedio de relaciones por acepción.
-  - TMEP (Sistematización Ontológica): tiempo promedio (min/lema y min/acepción)
-         comparado contra la línea base manual de 40.0 min/lema.
+  - TMEP (Sistematización Ontológica): tiempo promedio por acepción (min/UCE)
+         comparado contra la línea base manual de 40.0 min/acepción.
 ====================================================================
 """
 
@@ -31,7 +31,8 @@ from app.models import (
 
 # Referencias empíricas de la tesis
 PRS_REFERENCIA_SYNSET = 11.53   # 685,848 relaciones únicas / 118,972 synsets en MCR 3.0
-TMEP_MANUAL_MIN = 40.0          # Línea base curación lexicográfica manual (Figura 3)
+TMEP_MANUAL_MIN = 40.0          # Línea base de curación manual por acepción
+TMEP_MANUAL_LEMA_MIN = 40.0     # Línea base histórica de curación manual por lema
 TMEP_META_MIN = 2.0             # Objetivo operacional del modelo algorítmico
 
 
@@ -64,7 +65,7 @@ def _relaciones_aportadas_uce(uce: UnidadConocimientoExplicito, grados_mcr: Dict
 
 
 def _evaluar_tmep(db: Session) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
-    """Calcula el indicador TMEP combinando tiempo automático (Fases 1-3) y curaduría HITL (Fase 4)."""
+    """Calcula TMEP por acepción y lema combinando tiempo automático y curaduría HITL."""
     U = UnidadConocimientoExplicito
     A = AuditoriaValidacion
 
@@ -130,15 +131,18 @@ def _evaluar_tmep(db: Session) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     n_lemas = len(lemas_medidos)
     suma_total = suma_auto + suma_cur
 
-    tmep_acep_min = round((suma_total / n_uces) / 60.0, 2) if n_uces else 0.0
-    tmep_lema_min = round((suma_total / n_lemas) / 60.0, 2) if n_lemas else 0.0
+    tmep_acep_raw = (suma_total / n_uces) / 60.0 if n_uces else 0.0
+    tmep_lema_raw = (suma_total / n_lemas) / 60.0 if n_lemas else 0.0
+
+    tmep_acep_min = round(tmep_acep_raw, 2)
+    tmep_lema_min = round(tmep_lema_raw, 2)
     t_auto_prom_seg = round(suma_auto / n_uces, 2) if n_uces else 0.0
     t_cur_prom_seg = round(suma_cur / n_uces, 2) if n_uces else 0.0
 
-    factor_eficiencia = round(TMEP_MANUAL_MIN / tmep_lema_min, 1) if tmep_lema_min > 0 else 0.0
+    factor_eficiencia = round(TMEP_MANUAL_MIN / tmep_acep_raw, 1) if tmep_acep_raw > 0 else 0.0
     reduccion_pct = (
-        round(((TMEP_MANUAL_MIN - tmep_lema_min) / TMEP_MANUAL_MIN) * 100.0, 1)
-        if tmep_lema_min > 0
+        round(((TMEP_MANUAL_MIN - tmep_acep_raw) / TMEP_MANUAL_MIN) * 100.0, 1)
+        if tmep_acep_raw > 0
         else 0.0
     )
 
@@ -499,9 +503,9 @@ def generar_csv_ficha_tmep(db: Session) -> str:
         "", "", "", "", "",
         f"Prom_auto={tmep['tiempo_auto_prom_seg']}s",
         f"Prom_curaduria={tmep['tiempo_curaduria_prom_seg']}s",
-        f"TMEP_acep={tmep['tmep_acepcion_min']} min",
-        f"TMEP_lema={tmep['tmep_lema_min']} min",
-        f"Eficiencia={tmep['factor_eficiencia']}x vs {tmep['tmep_manual_min']} min manual",
+        f"TMEP_acep={tmep['tmep_acepcion_min']} min/acep",
+        f"TMEP_lema_ref={tmep['tmep_lema_min']} min/lema",
+        f"Eficiencia={tmep['factor_eficiencia']}x vs {tmep['tmep_manual_min']} min/acep manual",
     ])
     return buf.getvalue()
 
@@ -548,8 +552,8 @@ def generar_reporte_markdown_post_test(db: Session) -> str:
 
 | Indicador | Manual (Tradicional) | SINAPSIS (Medido HITL) | Mejora |
 |---|---:|---:|---:|
-| **TMEP por lema (min/lema)** | **{tmep['tmep_manual_min']:.2f} min** | **{tmep['tmep_lema_min']:.2f} min** | **{tmep['factor_eficiencia']}x (-{tmep['reduccion_pct']}%)** |
-| TMEP por acepción (min/UCE) | — | {tmep['tmep_acepcion_min']:.2f} min | — |
+| **TMEP por acepción (min/acepción)** | **{tmep['tmep_manual_min']:.2f} min** | **{tmep['tmep_acepcion_min']:.2f} min** | **{tmep['factor_eficiencia']}x (-{tmep['reduccion_pct']}%)** |
+| TMEP agregado por lema (min/lema) | — | {tmep['tmep_lema_min']:.2f} min | — |
 | Tiempo automático promedio (Fases 1-3) | — | {tmep['tiempo_auto_prom_seg']:.2f} s | — |
 | Tiempo curaduría humana promedio (Fase 4) | — | {tmep['tiempo_curaduria_prom_seg']:.2f} s | — |
 | Muestra medida | — | {tmep['lemas_medidos']:,} lemas ({tmep['uces_medidas']:,} UCEs) | — |
